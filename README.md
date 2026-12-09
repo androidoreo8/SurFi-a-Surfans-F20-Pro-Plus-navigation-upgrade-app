@@ -31,3 +31,4 @@ A lightweight, persistent Android 12 Accessibility Service designed specifically
    adb shell dumpsys deviceidle whitelist +com.surfans.ipodwheel
    ```
    This prevents Android 12's battery saver from ever freezing the service in the background.
+   
