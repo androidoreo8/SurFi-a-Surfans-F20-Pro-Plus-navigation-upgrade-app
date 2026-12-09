@@ -3,6 +3,7 @@ package com.surfans.ipodwheel
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
+import android.content.Intent
 import android.graphics.Path
 import android.os.Build
 import android.os.Handler
@@ -14,37 +15,48 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
 
 class WheelRemapService : AccessibilityService() {
 
     companion object {
         @Volatile
         var isNavigationMode: Boolean = true
+        const val ACTION_KEY_LOGGED = "com.surfans.ipodwheel.KEY_LOGGED"
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private var lastWheelStepTime = 0L
     private val wheelDebounceMs = 45L
 
-    private var centerButtonDownTime = 0L
     private var centerLongPressHandled = false
     private val longPressThresholdMs = 480L
 
     private val centerLongPressRunnable = Runnable {
         centerLongPressHandled = true
         isNavigationMode = !isNavigationMode
-        vibrateFeedback(if (isNavigationMode) 60L else 140L)
+        notifyModeChanged(isNavigationMode)
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
+        val scanCode = event.scanCode
         val action = event.action
 
-        // 1. Center Wheel Button (OK / Select) -> Short Press = Click, Long Press = Toggle Mode
-        if (isCenterSelectKey(keyCode)) {
+        // Broadcast every hardware key press so MainActivity's Live Keycode Logger can display it
+        if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            sendBroadcast(Intent(ACTION_KEY_LOGGED).apply {
+                setPackage(packageName)
+                putExtra("keyCode", keyCode)
+                putExtra("scanCode", scanCode)
+                putExtra("keyName", KeyEvent.keyCodeToString(keyCode))
+            })
+        }
+
+        // 1. Center Wheel Button (Removed KEYCODE_HEADSETHOOK so Play button doesn't open apps!)
+        if (isCenterSelectKey(keyCode, scanCode)) {
             if (action == KeyEvent.ACTION_DOWN) {
                 if (event.repeatCount == 0) {
-                    centerButtonDownTime = System.currentTimeMillis()
                     centerLongPressHandled = false
                     handler.postDelayed(centerLongPressRunnable, longPressThresholdMs)
                 }
@@ -55,20 +67,32 @@ class WheelRemapService : AccessibilityService() {
                     if (isNavigationMode) {
                         performSelectAction()
                     } else {
-                        // In Volume/Media mode, short press center button acts as Play/Pause
                         dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
                     }
                 }
                 return true
             }
+            return true
         }
 
-        // 2. If in Volume / Media Mode, pass wheel & media buttons through natively
+        // 2. Play / Pause Button: Always keep as Play/Pause and consume so DAP doesn't launch default app
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+            keyCode == KeyEvent.KEYCODE_MEDIA_PLAY ||
+            keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE ||
+            keyCode == KeyEvent.KEYCODE_HEADSETHOOK
+        ) {
+            if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            }
+            return true
+        }
+
+        // 3. If in Volume / Media Mode, let wheel & track buttons work normally
         if (!isNavigationMode) {
             return super.onKeyEvent(event)
         }
 
-        // 3. Navigation Mode: Wheel Scroll Up / Down (1 physical detent = 1 UI step)
+        // 4. Navigation Mode: Wheel Scroll Up / Down
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
             if (action == KeyEvent.ACTION_DOWN) {
                 val now = System.currentTimeMillis()
@@ -78,67 +102,96 @@ class WheelRemapService : AccessibilityService() {
                     navigateUI(forward = moveForward)
                 }
             }
-            return true // Consume event so system volume does not change
+            return true
         }
 
-        // 4. Navigation Mode: Remap Reverse / Forward buttons to iPod Menu (Back) / Home
-        when (keyCode) {
-            KeyEvent.KEYCODE_MEDIA_PREVIOUS,
-            KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                }
-                return true
+        // 5. Navigation Mode: Reverse / Previous -> Back
+        if (isReverseKey(keyCode, scanCode)) {
+            if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
             }
+            return true
+        }
 
-            KeyEvent.KEYCODE_MEDIA_NEXT,
-            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    performGlobalAction(GLOBAL_ACTION_HOME)
-                }
-                return true
+        // 6. Navigation Mode: Forward / Next -> Home
+        if (isForwardKey(keyCode, scanCode)) {
+            if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
             }
+            return true
         }
 
         return super.onKeyEvent(event)
     }
 
-    private fun isCenterSelectKey(keyCode: Int): Boolean {
+    private fun isCenterSelectKey(keyCode: Int, scanCode: Int): Boolean {
         return keyCode == KeyEvent.KEYCODE_ENTER ||
             keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
             keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
-            keyCode == KeyEvent.KEYCODE_HEADSETHOOK
+            keyCode == KeyEvent.KEYCODE_BUTTON_SELECT ||
+            keyCode == KeyEvent.KEYCODE_BUTTON_A
+    }
+
+    private fun isReverseKey(keyCode: Int, scanCode: Int): Boolean {
+        return keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS ||
+            keyCode == KeyEvent.KEYCODE_MEDIA_REWIND ||
+            keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+            keyCode == KeyEvent.KEYCODE_BUTTON_L1
+    }
+
+    private fun isForwardKey(keyCode: Int, scanCode: Int): Boolean {
+        return keyCode == KeyEvent.KEYCODE_MEDIA_NEXT ||
+            keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
+            keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_BUTTON_R1
     }
 
     private fun navigateUI(forward: Boolean) {
         val root = rootInActiveWindow ?: return
-        val currentFocus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
 
-        // Try standard focus traversal first (iPod-like item highlighting)
-        if (currentFocus != null) {
-            val direction = if (forward) {
-                View.FOCUS_FORWARD
-            } else {
-                View.FOCUS_BACKWARD
+        // Gather all visible, clickable/focusable items in screen order
+        val items = mutableListOf<AccessibilityNodeInfo>()
+        collectInteractiveNodes(root, items)
+
+        if (items.isNotEmpty()) {
+            val current = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                ?: root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+
+            val currentIndex = if (current != null) items.indexOf(current) else -1
+            val targetIndex = when {
+                currentIndex == -1 -> 0
+                forward -> currentIndex + 1
+                else -> currentIndex - 1
             }
-            val nextNode = currentFocus.focusSearch(direction)
-            if (nextNode != null && nextNode != currentFocus) {
-                val focused = nextNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ||
-                    nextNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
-                if (focused) return
-            }
-        } else {
-            // Initialize focus onto the first clickable/focusable item on screen
-            val firstNode = findFirstFocusable(root)
-            if (firstNode != null) {
-                firstNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                firstNode.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+
+            if (targetIndex in items.indices) {
+                val target = items[targetIndex]
+                target.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
                 return
+            } else {
+                // Reached top or bottom of visible items: scroll the container natively
+                val scrollable = findScrollableNode(root)
+                if (scrollable != null) {
+                    val scrollAction = if (forward) {
+                        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    } else {
+                        AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                    }
+                    if (scrollable.performAction(scrollAction)) {
+                        handler.postDelayed({
+                            val updatedRoot = rootInActiveWindow ?: return@postDelayed
+                            val updatedItems = mutableListOf<AccessibilityNodeInfo>()
+                            collectInteractiveNodes(updatedRoot, updatedItems)
+                            val edgeNode = if (forward) updatedItems.lastOrNull() else updatedItems.firstOrNull()
+                            edgeNode?.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+                        }, 120L)
+                        return
+                    }
+                }
             }
         }
 
-        // Fallback for custom-rendered apps (e.g., Spotify/Tidal): smooth short swipe scroll
+        // Fallback swipe gesture for custom canvas apps (e.g., Spotify)
         val dm = resources.displayMetrics
         val x = dm.widthPixels * 0.5f
         val startY = if (forward) dm.heightPixels * 0.65f else dm.heightPixels * 0.35f
@@ -154,13 +207,21 @@ class WheelRemapService : AccessibilityService() {
         dispatchGesture(gesture, null, null)
     }
 
-    private fun findFirstFocusable(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node == null) return null
-        if (node.isVisibleToUser && (node.isFocusable || node.isClickable)) {
-            return node
+    private fun collectInteractiveNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+        if (node == null || !node.isVisibleToUser) return
+        if (node.isClickable || node.isCheckable) {
+            out.add(node)
         }
         for (i in 0 until node.childCount) {
-            val found = findFirstFocusable(node.getChild(i))
+            collectInteractiveNodes(node.getChild(i), out)
+        }
+    }
+
+    private fun findScrollableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null || !node.isVisibleToUser) return null
+        if (node.isScrollable) return node
+        for (i in 0 until node.childCount) {
+            val found = findScrollableNode(node.getChild(i))
             if (found != null) return found
         }
         return null
@@ -168,12 +229,11 @@ class WheelRemapService : AccessibilityService() {
 
     private fun performSelectAction() {
         val root = rootInActiveWindow ?: return
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+            ?: root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
 
         if (focused != null) {
             if (focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
-            // Walk up parent hierarchy in case child text view isn't directly clickable
             var parent = focused.parent
             while (parent != null) {
                 if (parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
@@ -188,15 +248,25 @@ class WheelRemapService : AccessibilityService() {
         audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
     }
 
-    private fun vibrateFeedback(durationMs: Long) {
-        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
-            vm.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+    private fun notifyModeChanged(navMode: Boolean) {
+        val label = if (navMode) "iPod Navigation Mode" else "Volume / Media Mode"
+        handler.post {
+            Toast.makeText(applicationContext, label, Toast.LENGTH_SHORT).show()
         }
-        vibrator.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
+        try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            }
+            if (vibrator.hasVibrator()) {
+                vibrator.vibrate(VibrationEffect.createOneShot(if (navMode) 60L else 140L, VibrationEffect.DEFAULT_AMPLITUDE))
+            }
+        } catch (_: Exception) {
+            // Device has no vibrator or permission omitted; Toast above already notified the user
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
