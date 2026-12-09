@@ -11,6 +11,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.KeyEvent
+import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -117,9 +118,9 @@ class WheelRemapService : AccessibilityService() {
         // Try standard focus traversal first (iPod-like item highlighting)
         if (currentFocus != null) {
             val direction = if (forward) {
-                AccessibilityNodeInfo.FOCUS_FORWARD
+                View.FOCUS_FORWARD
             } else {
-                AccessibilityNodeInfo.FOCUS_BACKWARD
+                View.FOCUS_BACKWARD
             }
             val nextNode = currentFocus.focusSearch(direction)
             if (nextNode != null && nextNode != currentFocus) {
