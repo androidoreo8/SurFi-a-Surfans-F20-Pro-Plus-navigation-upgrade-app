@@ -12,6 +12,7 @@ import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
@@ -64,10 +65,8 @@ class WheelRemapService : AccessibilityService() {
         private val stateListeners = CopyOnWriteArrayList<() -> Unit>()
 
         fun toggleModeFromExternal() {
-            val svc = activeInstance
-            if (svc != null) {
-                svc.handler.post { svc.toggleNavigationModeInternal() }
-            }
+            val svc = activeInstance ?: return
+            svc.postWorker { svc.toggleNavigationModeInternal() }
         }
 
         fun requestTapCapture(
@@ -132,9 +131,18 @@ class WheelRemapService : AccessibilityService() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private var workerThread: HandlerThread? = null
+    private var workerHandler: Handler? = null
+
     private var overlayController: OverlayController? = null
     private var audioManager: AudioManager? = null
     private var powerManager: PowerManager? = null
+    private var windowManager: WindowManager? = null
+
+    private var cachedVibrator: Vibrator? = null
+    private var vibratorSupported: Boolean = false
+    private var vibratorHasAmplitude: Boolean = false
+    private var lastVibrateTimeMs: Long = 0L
 
     private var lastWheelStepTime = 0L
     private val swipeBurstWindowMs = 55L
@@ -142,17 +150,23 @@ class WheelRemapService : AccessibilityService() {
     private val gestureWatchdogBaseMs = 240L
 
     @Volatile
+    private var isScreenInteractiveState: Boolean = true
+
+    @Volatile
     private var lastWheelKeyEventTime = 0L
 
     @Volatile
-    private var expectedNavVolume = -1
+    private var expectedMusicVolume = -1
 
     @Volatile
-    private var suppressVolumeBroadcastUntil = 0L
+    private var expectedRingVolume = -1
 
     @Volatile
+    private var expectedSystemVolume = -1
+
+    private var lastVolumeRestoreTimeMs = 0L
+
     private var isGestureInProgress = false
-
     private var pendingRadialDelta = 0
     private var radialWorkerScheduled = false
 
@@ -166,8 +180,6 @@ class WheelRemapService : AccessibilityService() {
     private var queuedSwipeBurstCount = 0
     private var queuedSwipeClockwise = true
 
-    private var restoreNavPending = false
-
     private var lastFocusedBounds: Rect? = null
     private var lastFocusedWindowId: Int = -1
 
@@ -179,56 +191,67 @@ class WheelRemapService : AccessibilityService() {
     private var reverseLongPressHandled = false
     private var forwardLongPressHandled = false
 
+    @Volatile
     private var isRadialWheelOpen = false
     private var radialSelectedIndex = 0
     private var activeRadialSlots: List<RadialSlotConfig> = emptyList()
 
+    private fun postWorker(block: () -> Unit) {
+        val wh = workerHandler
+        if (wh != null) {
+            wh.post {
+                try {
+                    block()
+                } catch (_: Throwable) {
+                }
+            }
+        } else {
+            handler.post {
+                try {
+                    block()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
     private val mediaSeekForwardRunnable = object : Runnable {
         override fun run() {
-            try {
-                if (isNavigationMode || isRadialWheelOpen || isPocketLocked) return
-                forwardLongPressHandled = true
+            if (isNavigationMode || isRadialWheelOpen || isPocketLocked) return
+            forwardLongPressHandled = true
+            postWorker {
                 performSeekStep(forward = true)
                 vibratePulse(18L)
-                handler.postDelayed(this, seekRepeatMs)
-            } catch (_: Throwable) {
             }
+            handler.postDelayed(this, seekRepeatMs)
         }
     }
 
     private val mediaSeekBackwardRunnable = object : Runnable {
         override fun run() {
-            try {
-                if (isNavigationMode || isRadialWheelOpen || isPocketLocked) return
-                reverseLongPressHandled = true
+            if (isNavigationMode || isRadialWheelOpen || isPocketLocked) return
+            reverseLongPressHandled = true
+            postWorker {
                 performSeekStep(forward = false)
                 vibratePulse(18L)
-                handler.postDelayed(this, seekRepeatMs)
-            } catch (_: Throwable) {
             }
+            handler.postDelayed(this, seekRepeatMs)
         }
     }
 
     private val centerOpenRadialRunnable = Runnable {
-        try {
-            if (isPocketLocked) return@Runnable
-            centerLongPressHandled = true
-            openRadialWheel()
-        } catch (_: Throwable) {
-        }
+        if (isPocketLocked) return@Runnable
+        centerLongPressHandled = true
+        postWorker { openRadialWheel() }
     }
 
     private val centerCancelRadialRunnable = Runnable {
-        try {
-            centerLongPressHandled = true
-            closeRadialWheel(cancelled = true)
-        } catch (_: Throwable) {
-        }
+        centerLongPressHandled = true
+        postWorker { closeRadialWheel(cancelled = true) }
     }
 
-    private val restoreNavRunnable = Runnable {
-        restoreNavPending = false
-        restoreNavVolumeIfChanged()
+    private val restoreNavVolumeCheckRunnable = Runnable {
+        restoreNavVolumesIfChanged()
     }
 
     private val processRadialWheelRunnable = Runnable {
@@ -249,7 +272,7 @@ class WheelRemapService : AccessibilityService() {
                 val step = if (delta > 0) 1 else (count - 1)
                 radialSelectedIndex = (radialSelectedIndex + step) % count
                 overlayController?.updateRadialSelection(radialSelectedIndex)
-                vibratePulse(18L)
+                vibratePulse(16L)
                 val slot = activeRadialSlots[radialSelectedIndex]
                 logKey("RADIAL WHEEL -> ${slot.direction.label}: ${slot.displayLabel}")
             }
@@ -295,73 +318,57 @@ class WheelRemapService : AccessibilityService() {
     }
 
     private val playPauseModeToggleRunnable = Runnable {
-        try {
-            playPauseLongPressHandled = true
+        playPauseLongPressHandled = true
+        postWorker {
             if (isPocketLocked) {
                 isPocketLocked = false
                 overlayController?.showModeBanner("SurFí Unlocked", highlightAccent = true)
-                vibratePulse(65L)
+                vibratePulse(55L)
                 notifyStateAndForeground()
                 logKey("PLAY/PAUSE LONG -> POCKET UNLOCKED")
-                return@Runnable
+            } else {
+                toggleNavigationModeInternal()
             }
-            toggleNavigationModeInternal()
-        } catch (_: Throwable) {
         }
     }
 
     private val reverseAxisToggleRunnable = Runnable {
-        try {
-            reverseLongPressHandled = true
-            toggleScrollAxisInternal()
-        } catch (_: Throwable) {
-        }
+        reverseLongPressHandled = true
+        postWorker { toggleScrollAxisInternal() }
     }
 
     private val forwardWheelModeToggleRunnable = Runnable {
-        try {
-            forwardLongPressHandled = true
-            toggleWheelModeInternal()
-        } catch (_: Throwable) {
-        }
+        forwardLongPressHandled = true
+        postWorker { toggleWheelModeInternal() }
     }
 
     private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            try {
-                when (intent?.action) {
-                    "android.media.VOLUME_CHANGED_ACTION" -> {
-                        val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
-                        if (streamType == AudioManager.STREAM_MUSIC) {
-                            val newVolume = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1)
-                            val now = SystemClock.uptimeMillis()
-                            if (now < suppressVolumeBroadcastUntil) return
-                            if (!isScreenInteractive() && WheelConfigStore.screenOffVolumePassthrough && !isPocketLocked) {
-                                if (newVolume >= 0) expectedNavVolume = newVolume
-                                return
-                            }
-                            if (isNavigationMode || isRadialWheelOpen) {
-                                if (now - lastWheelKeyEventTime <= 650L) {
-                                    restoreNavVolumeIfChanged()
-                                } else if (newVolume >= 0 && now - lastWheelKeyEventTime > 1200L) {
-                                    expectedNavVolume = newVolume
-                                }
-                            } else if (newVolume >= 0 && now - lastWheelKeyEventTime > 350L) {
-                                expectedNavVolume = newVolume
-                            }
-                        }
-                    }
-                    Intent.ACTION_SCREEN_OFF -> {
-                        lastFocusedBounds = null
-                        overlayController?.clearFocusHighlight()
-                        stopSeekTimers()
-                        resetWheelQueues()
-                        if (isRadialWheelOpen) {
-                            closeRadialWheel(cancelled = true)
-                        }
+            when (intent?.action) {
+                "android.media.VOLUME_CHANGED_ACTION" -> {
+                    val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+                    val newVolume = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1)
+                    if (newVolume >= 0) {
+                        postWorker { onVolumeChangedWorker(streamType, newVolume) }
                     }
                 }
-            } catch (_: Throwable) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    isScreenInteractiveState = false
+                    stopSeekTimers()
+                    isRadialWheelOpen = false
+                    overlayController?.clearFocusHighlight()
+                    overlayController?.hideRadialWheel()
+                    postWorker {
+                        lastFocusedBounds = null
+                        resetWheelQueuesOnWorker()
+                    }
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    isScreenInteractiveState = true
+                    if (!isNavigationMode || WheelConfigStore.screenOffVolumePassthrough) {
+                        postWorker { snapshotNavVolumes() }
+                    }
+                }
             }
         }
     }
@@ -369,6 +376,10 @@ class WheelRemapService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         try {
+            val ht = HandlerThread("SurfiWheelWorker").apply { start() }
+            workerThread = ht
+            workerHandler = Handler(ht.looper)
+
             isServiceRunning = true
             activeInstance = this
             WheelConfigStore.load(this)
@@ -378,8 +389,11 @@ class WheelRemapService : AccessibilityService() {
 
             audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            isScreenInteractiveState = powerManager?.isInteractive ?: true
             overlayController = OverlayController(this)
-            snapshotNavVolume()
+
+            initVibratorOnce()
 
             serviceInfo = serviceInfo?.apply {
                 flags = flags or
@@ -391,6 +405,7 @@ class WheelRemapService : AccessibilityService() {
             val filter = IntentFilter().apply {
                 addAction("android.media.VOLUME_CHANGED_ACTION")
                 addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 registerReceiver(systemReceiver, filter, RECEIVER_NOT_EXPORTED)
@@ -399,6 +414,7 @@ class WheelRemapService : AccessibilityService() {
                 registerReceiver(systemReceiver, filter)
             }
 
+            postWorker { snapshotNavVolumes() }
             notifyStateAndForeground()
         } catch (_: Throwable) {
         }
@@ -409,6 +425,13 @@ class WheelRemapService : AccessibilityService() {
         if (activeInstance === this) activeInstance = null
         isRadialWheelOpen = false
         handler.removeCallbacksAndMessages(null)
+        workerHandler?.removeCallbacksAndMessages(null)
+        try {
+            workerThread?.quitSafely()
+        } catch (_: Throwable) {
+        }
+        workerThread = null
+        workerHandler = null
         try {
             unregisterReceiver(systemReceiver)
         } catch (_: Throwable) {
@@ -427,6 +450,8 @@ class WheelRemapService : AccessibilityService() {
         isServiceRunning = false
         if (activeInstance === this) activeInstance = null
         isRadialWheelOpen = false
+        handler.removeCallbacksAndMessages(null)
+        workerHandler?.removeCallbacksAndMessages(null)
         try {
             overlayController?.destroy()
         } catch (_: Throwable) {
@@ -435,19 +460,19 @@ class WheelRemapService : AccessibilityService() {
         return super.onUnbind(intent)
     }
 
+    // Must return in microseconds on MainLooper so AccessibilityInputFilter never times out!
     override fun onKeyEvent(event: KeyEvent): Boolean {
         return try {
-            handleKeyEventInternal(event)
+            handleKeyEventFast(event)
         } catch (_: Throwable) {
             false
         }
     }
 
-    private fun handleKeyEventInternal(event: KeyEvent): Boolean {
+    private fun handleKeyEventFast(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
         val scanCode = event.scanCode
         val action = event.action
-        val keyName = KeyEvent.keyCodeToString(keyCode)
         val longPressMs = WheelConfigStore.longPressDelayMs.toLong()
 
         // 0. Pocket Lock Guard (Play/Pause Hold unlocks; all other buttons ignored safely)
@@ -462,23 +487,20 @@ class WheelRemapService : AccessibilityService() {
                     return true
                 } else if (action == KeyEvent.ACTION_UP) {
                     handler.removeCallbacks(playPauseModeToggleRunnable)
-                    if (!playPauseLongPressHandled && isScreenInteractive()) {
+                    if (!playPauseLongPressHandled && isScreenInteractiveState) {
                         overlayController?.showModeBanner("Locked — Hold Play/Pause to Unlock", highlightAccent = false)
                     }
                     return true
                 }
                 return true
             }
-            if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && isScreenInteractive()) {
+            if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && isScreenInteractiveState) {
                 overlayController?.showModeBanner("Pocket Locked (Hold Play/Pause)", highlightAccent = false)
             }
             return true
         }
 
-        // 1. Play / Pause Button:
-        //    - Long-press (ANY mode): Toggle Navigation <-> Volume/Media Mode
-        //    - Short-press (Nav Mode): Home
-        //    - Short-press (Volume/Media Mode): Standard Play/Pause media key
+        // 1. Play / Pause Button
         if (isPlayPauseKey(keyCode)) {
             if (action == KeyEvent.ACTION_DOWN) {
                 if (event.repeatCount == 0) {
@@ -491,15 +513,19 @@ class WheelRemapService : AccessibilityService() {
                 handler.removeCallbacks(playPauseModeToggleRunnable)
                 if (!playPauseLongPressHandled) {
                     if (isRadialWheelOpen) {
-                        closeRadialWheel(cancelled = true)
+                        postWorker { closeRadialWheel(cancelled = true) }
                     } else if (isNavigationMode) {
-                        lastFocusedBounds = null
                         overlayController?.clearFocusHighlight()
-                        performGlobalAction(GLOBAL_ACTION_HOME)
-                        logKey("UP $keyName (code=$keyCode) -> HOME")
+                        postWorker {
+                            lastFocusedBounds = null
+                            performGlobalAction(GLOBAL_ACTION_HOME)
+                            logKey("UP ${KeyEvent.keyCodeToString(keyCode)} -> HOME")
+                        }
                     } else {
-                        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-                        logKey("UP $keyName (code=$keyCode) -> MEDIA PLAY/PAUSE")
+                        postWorker {
+                            dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                            logKey("UP ${KeyEvent.keyCodeToString(keyCode)} -> MEDIA PLAY/PAUSE")
+                        }
                     }
                 }
                 return true
@@ -507,20 +533,14 @@ class WheelRemapService : AccessibilityService() {
             return true
         }
 
-        // 2. Center Button (KEYCODE_CAMERA / DPAD_CENTER / ENTER):
-        //    - Wheel Open: Short-press = Confirm slot, Long-press = Cancel & close
-        //    - Wheel Closed: Short-press = Smart Select / Vol Center Action, Long-press = Open Radial Wheel
+        // 2. Center Button (KEYCODE_CAMERA / DPAD_CENTER / ENTER)
         if (isCenterSelectKey(keyCode)) {
             if (action == KeyEvent.ACTION_DOWN) {
                 if (event.repeatCount == 0) {
                     centerLongPressHandled = false
                     handler.removeCallbacks(centerOpenRadialRunnable)
                     handler.removeCallbacks(centerCancelRadialRunnable)
-                    val runnable = if (isRadialWheelOpen) {
-                        centerCancelRadialRunnable
-                    } else {
-                        centerOpenRadialRunnable
-                    }
+                    val runnable = if (isRadialWheelOpen) centerCancelRadialRunnable else centerOpenRadialRunnable
                     handler.postDelayed(runnable, longPressMs)
                 }
                 return true
@@ -529,18 +549,26 @@ class WheelRemapService : AccessibilityService() {
                 handler.removeCallbacks(centerCancelRadialRunnable)
                 if (!centerLongPressHandled) {
                     if (isRadialWheelOpen) {
-                        val chosenIndex = radialSelectedIndex
-                        closeRadialWheel(cancelled = false)
-                        executeRadialSlot(chosenIndex)
+                        postWorker {
+                            val chosenIndex = radialSelectedIndex
+                            closeRadialWheel(cancelled = false)
+                            executeRadialSlot(chosenIndex)
+                        }
                     } else if (!isNavigationMode) {
-                        performVolumeModeCenterAction()
-                        logKey("UP $keyName -> VOL CENTER (${WheelConfigStore.centerVolAction.name})")
+                        postWorker {
+                            performVolumeModeCenterAction()
+                            logKey("UP CENTER -> VOL CENTER (${WheelConfigStore.centerVolAction.name})")
+                        }
                     } else if (wheelMode == WheelMode.SWIPE) {
-                        performSelectOrCenterTap()
-                        logKey("UP $keyName -> SELECT / TAP")
+                        postWorker {
+                            performSelectOrCenterTap()
+                            logKey("UP CENTER -> SELECT / TAP")
+                        }
                     } else {
-                        performSelectAction()
-                        logKey("UP $keyName -> SELECT / OK")
+                        postWorker {
+                            performSelectAction()
+                            logKey("UP CENTER -> SELECT / OK")
+                        }
                     }
                 }
                 return true
@@ -548,23 +576,28 @@ class WheelRemapService : AccessibilityService() {
             return true
         }
 
-        // 3. When Radial UI Wheel is open, capture Volume Wheel & Reverse/Forward instantly
+        // 3. Radial Wheel Open
         if (isRadialWheelOpen) {
             if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
                 lastWheelKeyEventTime = SystemClock.uptimeMillis()
-                scheduleRestoreNavVolume()
-                if (action == KeyEvent.ACTION_DOWN) {
-                    pendingRadialDelta += if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
-                    if (!radialWorkerScheduled) {
-                        radialWorkerScheduled = true
-                        handler.post(processRadialWheelRunnable)
+                val isUp = (keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+                val isDownAction = (action == KeyEvent.ACTION_DOWN)
+                postWorker {
+                    scheduleNavVolumeLockSweeps()
+                    if (isDownAction) {
+                        pendingRadialDelta += if (isUp) 1 else -1
+                        if (!radialWorkerScheduled) {
+                            radialWorkerScheduled = true
+                            workerHandler?.post(processRadialWheelRunnable)
+                                ?: handler.post(processRadialWheelRunnable)
+                        }
                     }
                 }
                 return true
             }
             if (isReverseKey(keyCode)) {
                 if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    closeRadialWheel(cancelled = true)
+                    postWorker { closeRadialWheel(cancelled = true) }
                 }
                 return true
             }
@@ -573,10 +606,7 @@ class WheelRemapService : AccessibilityService() {
             }
         }
 
-        // 4. Volume / Media Mode:
-        //    - Forward: Short = Next Track | Long = Seek Forward
-        //    - Reverse: Short = Prev Track | Long = Seek Backward
-        //    - Wheel: Hardware volume passthrough
+        // 4. Volume / Media Mode
         if (!isNavigationMode) {
             if (isForwardKey(keyCode)) {
                 if (action == KeyEvent.ACTION_DOWN) {
@@ -589,10 +619,12 @@ class WheelRemapService : AccessibilityService() {
                 } else if (action == KeyEvent.ACTION_UP) {
                     handler.removeCallbacks(mediaSeekForwardRunnable)
                     if (!forwardLongPressHandled) {
-                        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-                        logKey("UP $keyName (code=$keyCode) -> MEDIA NEXT")
+                        postWorker {
+                            dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                            logKey("UP FORWARD -> MEDIA NEXT")
+                        }
                     } else {
-                        logKey("UP $keyName -> SEEK FORWARD END")
+                        logKey("UP FORWARD -> SEEK FORWARD END")
                     }
                     return true
                 }
@@ -610,10 +642,12 @@ class WheelRemapService : AccessibilityService() {
                 } else if (action == KeyEvent.ACTION_UP) {
                     handler.removeCallbacks(mediaSeekBackwardRunnable)
                     if (!reverseLongPressHandled) {
-                        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-                        logKey("UP $keyName (code=$keyCode) -> MEDIA PREV")
+                        postWorker {
+                            dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                            logKey("UP REVERSE -> MEDIA PREV")
+                        }
                     } else {
-                        logKey("UP $keyName -> SEEK BACKWARD END")
+                        logKey("UP REVERSE -> SEEK BACKWARD END")
                     }
                     return true
                 }
@@ -621,34 +655,29 @@ class WheelRemapService : AccessibilityService() {
             }
 
             if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                logKey("DOWN $keyName (code=$keyCode, scan=$scanCode) -> [VOLUME MODE PASSTHROUGH]")
+                logKey("DOWN ${KeyEvent.keyCodeToString(keyCode)} (code=$keyCode, scan=$scanCode) -> [VOLUME PASSTHROUGH]")
             }
             return super.onKeyEvent(event)
         }
 
         // 5. Navigation Mode: Screen-Off Volume Passthrough OR Instant Wheel Capture
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (!isScreenInteractive() && WheelConfigStore.screenOffVolumePassthrough) {
-                expectedNavVolume = -1
+            if (!isScreenInteractiveState && WheelConfigStore.screenOffVolumePassthrough) {
+                expectedMusicVolume = -1
+                expectedRingVolume = -1
+                expectedSystemVolume = -1
                 return super.onKeyEvent(event)
             }
             lastWheelKeyEventTime = SystemClock.uptimeMillis()
-            scheduleRestoreNavVolume()
-            if (action == KeyEvent.ACTION_DOWN) {
-                val isClockwise = (keyCode == KeyEvent.KEYCODE_VOLUME_UP)
-                if (wheelMode == WheelMode.SWIPE) {
-                    enqueueSwipeWheelTick(isClockwise)
-                } else {
-                    val rawForward = (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
-                    val moveForward = if (WheelConfigStore.invertWheelDirection) !rawForward else rawForward
-                    pendingFocusDelta = (pendingFocusDelta + if (moveForward) 1 else -1).coerceIn(-4, 4)
-                    scheduleFocusWorker()
-                }
+            val isUp = (keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+            val isDownAction = (action == KeyEvent.ACTION_DOWN)
+            postWorker {
+                onNavWheelKeyWorker(isUp = isUp, isDownAction = isDownAction)
             }
             return true
         }
 
-        // 6. Navigation Mode: Reverse Skip Button -> Short: Back | Long: Vertical <-> Horizontal
+        // 6. Navigation Mode: Reverse Skip Button -> Back | Long: Axis
         if (isReverseKey(keyCode)) {
             if (action == KeyEvent.ACTION_DOWN) {
                 if (event.repeatCount == 0) {
@@ -660,17 +689,19 @@ class WheelRemapService : AccessibilityService() {
             } else if (action == KeyEvent.ACTION_UP) {
                 handler.removeCallbacks(reverseAxisToggleRunnable)
                 if (!reverseLongPressHandled) {
-                    lastFocusedBounds = null
                     overlayController?.clearFocusHighlight()
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                    logKey("UP $keyName (code=$keyCode) -> BACK")
+                    postWorker {
+                        lastFocusedBounds = null
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        logKey("UP REVERSE -> BACK")
+                    }
                 }
                 return true
             }
             return true
         }
 
-        // 7. Navigation Mode: Forward Skip Button -> Short: Recents | Long: Focus <-> Swipe Mode
+        // 7. Navigation Mode: Forward Skip Button -> Recents | Long: Focus <-> Swipe
         if (isForwardKey(keyCode)) {
             if (action == KeyEvent.ACTION_DOWN) {
                 if (event.repeatCount == 0) {
@@ -682,10 +713,12 @@ class WheelRemapService : AccessibilityService() {
             } else if (action == KeyEvent.ACTION_UP) {
                 handler.removeCallbacks(forwardWheelModeToggleRunnable)
                 if (!forwardLongPressHandled) {
-                    lastFocusedBounds = null
                     overlayController?.clearFocusHighlight()
-                    performGlobalAction(GLOBAL_ACTION_RECENTS)
-                    logKey("UP $keyName (code=$keyCode) -> RECENTS")
+                    postWorker {
+                        lastFocusedBounds = null
+                        performGlobalAction(GLOBAL_ACTION_RECENTS)
+                        logKey("UP FORWARD -> RECENTS")
+                    }
                 }
                 return true
             }
@@ -693,27 +726,155 @@ class WheelRemapService : AccessibilityService() {
         }
 
         if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            logKey("DOWN $keyName (code=$keyCode, scan=$scanCode) -> [UNMAPPED]")
+            logKey("DOWN ${KeyEvent.keyCodeToString(keyCode)} (code=$keyCode, scan=$scanCode) -> [UNMAPPED]")
         }
         return super.onKeyEvent(event)
+    }
+
+    private fun onNavWheelKeyWorker(isUp: Boolean, isDownAction: Boolean) {
+        if (expectedMusicVolume < 0) {
+            snapshotNavVolumes()
+        }
+        scheduleNavVolumeLockSweeps()
+        if (!isDownAction || !isNavigationMode || isRadialWheelOpen || isPocketLocked) return
+
+        if (wheelMode == WheelMode.SWIPE) {
+            enqueueSwipeWheelTickWorker(isClockwise = isUp)
+        } else {
+            val rawForward = !isUp
+            val moveForward = if (WheelConfigStore.invertWheelDirection) !rawForward else rawForward
+            pendingFocusDelta = (pendingFocusDelta + if (moveForward) 1 else -1).coerceIn(-4, 4)
+            scheduleFocusWorkerOnWorker()
+        }
+    }
+
+    private fun onVolumeChangedWorker(streamType: Int, newVolume: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (!isScreenInteractiveState && WheelConfigStore.screenOffVolumePassthrough && !isPocketLocked) {
+            updateExpectedStreamVolume(streamType, newVolume)
+            return
+        }
+
+        if (isNavigationMode || isRadialWheelOpen) {
+            val recentWheel = (now - lastWheelKeyEventTime) <= 1500L
+            if (recentWheel) {
+                restoreSpecificStreamIfChanged(streamType, newVolume)
+            } else {
+                updateExpectedStreamVolume(streamType, newVolume)
+            }
+        } else {
+            updateExpectedStreamVolume(streamType, newVolume)
+        }
+    }
+
+    private fun updateExpectedStreamVolume(streamType: Int, volume: Int) {
+        when (streamType) {
+            AudioManager.STREAM_MUSIC -> expectedMusicVolume = volume
+            AudioManager.STREAM_RING -> expectedRingVolume = volume
+            AudioManager.STREAM_SYSTEM -> expectedSystemVolume = volume
+        }
+    }
+
+    private fun scheduleNavVolumeLockSweeps() {
+        val wh = workerHandler ?: handler
+        wh.removeCallbacks(restoreNavVolumeCheckRunnable)
+        wh.postDelayed(restoreNavVolumeCheckRunnable, 25L)
+        wh.postDelayed({ restoreNavVolumesIfChanged() }, 85L)
+        wh.postDelayed({ restoreNavVolumesIfChanged() }, 170L)
+    }
+
+    private fun snapshotNavVolumes() {
+        try {
+            val am = audioManager ?: return
+            expectedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            expectedRingVolume = am.getStreamVolume(AudioManager.STREAM_RING)
+            expectedSystemVolume = am.getStreamVolume(AudioManager.STREAM_SYSTEM)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun restoreSpecificStreamIfChanged(streamType: Int, observedVolume: Int) {
+        val expected = when (streamType) {
+            AudioManager.STREAM_MUSIC -> expectedMusicVolume
+            AudioManager.STREAM_RING -> expectedRingVolume
+            AudioManager.STREAM_SYSTEM -> expectedSystemVolume
+            else -> -1
+        }
+        if (expected < 0 || observedVolume == expected) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastVolumeRestoreTimeMs < 20L) {
+            val wh = workerHandler ?: handler
+            wh.removeCallbacks(restoreNavVolumeCheckRunnable)
+            wh.postDelayed(restoreNavVolumeCheckRunnable, 25L)
+            return
+        }
+        try {
+            val am = audioManager ?: return
+            val current = am.getStreamVolume(streamType)
+            if (current != expected) {
+                lastVolumeRestoreTimeMs = now
+                am.setStreamVolume(streamType, expected, 0)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun restoreNavVolumesIfChanged() {
+        if (!isNavigationMode && !isRadialWheelOpen) return
+        if (!isScreenInteractiveState && WheelConfigStore.screenOffVolumePassthrough) return
+        try {
+            val am = audioManager ?: return
+            val now = SystemClock.uptimeMillis()
+            if (now - lastVolumeRestoreTimeMs < 20L) return
+
+            if (expectedMusicVolume < 0) {
+                snapshotNavVolumes()
+                return
+            }
+
+            var restored = false
+            val curMusic = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (curMusic != expectedMusicVolume) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, expectedMusicVolume, 0)
+                restored = true
+            }
+            if (expectedRingVolume >= 0) {
+                val curRing = am.getStreamVolume(AudioManager.STREAM_RING)
+                if (curRing != expectedRingVolume) {
+                    am.setStreamVolume(AudioManager.STREAM_RING, expectedRingVolume, 0)
+                    restored = true
+                }
+            }
+            if (expectedSystemVolume >= 0) {
+                val curSys = am.getStreamVolume(AudioManager.STREAM_SYSTEM)
+                if (curSys != expectedSystemVolume) {
+                    am.setStreamVolume(AudioManager.STREAM_SYSTEM, expectedSystemVolume, 0)
+                    restored = true
+                }
+            }
+            if (restored) {
+                lastVolumeRestoreTimeMs = now
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     private fun toggleNavigationModeInternal() {
         if (isRadialWheelOpen) {
             closeRadialWheel(cancelled = true)
         }
-        resetWheelQueues()
+        resetWheelQueuesOnWorker()
         isNavigationMode = !isNavigationMode
         WheelConfigStore.setPersistedModes(this, isNavigationMode = isNavigationMode)
         if (isNavigationMode) {
-            snapshotNavVolume()
+            snapshotNavVolumes()
         } else {
             lastFocusedBounds = null
             overlayController?.clearFocusHighlight()
         }
         val label = if (isNavigationMode) "Navigation Mode" else "Volume / Media Mode"
         overlayController?.showModeBanner(label, highlightAccent = isNavigationMode)
-        vibratePulse(if (isNavigationMode) 55L else 110L)
+        vibratePulse(if (isNavigationMode) 50L else 90L)
         notifyStateAndForeground()
         logKey("MODE -> ${if (isNavigationMode) "NAV" else "VOLUME/MEDIA"}")
     }
@@ -745,8 +906,8 @@ class WheelRemapService : AccessibilityService() {
     private fun togglePocketLockInternal() {
         isPocketLocked = !isPocketLocked
         if (isPocketLocked) {
-            resetWheelQueues()
-            stopSeekTimers()
+            resetWheelQueuesOnWorker()
+            mainHandler.post { stopSeekTimers() }
             if (isRadialWheelOpen) closeRadialWheel(cancelled = true)
             lastFocusedBounds = null
             overlayController?.clearFocusHighlight()
@@ -754,7 +915,7 @@ class WheelRemapService : AccessibilityService() {
             vibrateEdgeTick()
         } else {
             overlayController?.showModeBanner("SurFí Unlocked", highlightAccent = true)
-            vibratePulse(55L)
+            vibratePulse(50L)
         }
         notifyStateAndForeground()
         logKey("POCKET LOCK -> ${if (isPocketLocked) "ON" else "OFF"}")
@@ -762,12 +923,14 @@ class WheelRemapService : AccessibilityService() {
 
     private fun notifyStateAndForeground() {
         notifyStateListeners()
-        SurfiForegroundService.sync(this)
-        SurfiTileService.requestRefresh(this)
+        mainHandler.post {
+            SurfiForegroundService.sync(this)
+            SurfiTileService.requestRefresh(this)
+        }
     }
 
     private fun openRadialWheel() {
-        snapshotNavVolume()
+        snapshotNavVolumes()
         lastFocusedBounds = null
         overlayController?.clearFocusHighlight()
         val effectiveProfile = WheelConfigStore.getEffectiveProfileId(this, currentForegroundPackage)
@@ -797,17 +960,18 @@ class WheelRemapService : AccessibilityService() {
         vibratePulse(35L)
         logKey("RADIAL CONFIRM -> ${slot.displayLabel}")
 
+        val execHandler = workerHandler ?: handler
         RadialSlotExecutor.execute(
             service = this,
             slot = slot,
-            handler = handler,
+            handler = execHandler,
             audioManager = audioManager,
             overlayController = overlayController,
             getScreenBounds = { getScreenBounds() },
             dispatchMediaKey = { code -> dispatchMediaKey(code) },
             dispatchTapAt = { x, y -> dispatchTapAt(x, y) },
             seekByDelta = { delta -> MediaSessionBridgeService.seekByDelta(this, delta) },
-            snapshotNavVolume = { snapshotNavVolume() },
+            snapshotNavVolume = { snapshotNavVolumes() },
             toggleSwipeMode = { toggleWheelModeInternal() },
             toggleAxis = { toggleScrollAxisInternal() },
             togglePocketLock = { togglePocketLockInternal() },
@@ -873,30 +1037,22 @@ class WheelRemapService : AccessibilityService() {
         )
     }
 
-    private fun isScreenInteractive(): Boolean =
-        powerManager?.isInteractive ?: true
-
-    private fun scheduleRestoreNavVolume() {
-        if (!restoreNavPending) {
-            restoreNavPending = true
-            handler.post(restoreNavRunnable)
-        }
-    }
-
-    private fun scheduleFocusWorker() {
+    private fun scheduleFocusWorkerOnWorker() {
         if (focusWorkerScheduled) return
         focusWorkerScheduled = true
+        val wh = workerHandler ?: handler
         val debounce = WheelConfigStore.wheelDebounceMs.toLong()
         val elapsed = SystemClock.uptimeMillis() - lastFocusDispatchTime
         val delay = (debounce - elapsed).coerceAtLeast(0L)
         if (delay == 0L) {
-            handler.post(processFocusWorkerRunnable)
+            wh.post(processFocusWorkerRunnable)
         } else {
-            handler.postDelayed(processFocusWorkerRunnable, delay)
+            wh.postDelayed(processFocusWorkerRunnable, delay)
         }
     }
 
-    private fun enqueueSwipeWheelTick(isClockwise: Boolean) {
+    private fun enqueueSwipeWheelTickWorker(isClockwise: Boolean) {
+        val wh = workerHandler ?: handler
         if (isGestureInProgress) {
             if (queuedSwipeBurstCount == 0 || queuedSwipeClockwise == isClockwise) {
                 queuedSwipeClockwise = isClockwise
@@ -917,21 +1073,22 @@ class WheelRemapService : AccessibilityService() {
         }
 
         if (pendingSwipeBurstCount >= 4) {
-            handler.removeCallbacks(flushSwipeBurstRunnable)
+            wh.removeCallbacks(flushSwipeBurstRunnable)
             swipeBurstScheduled = false
             flushSwipeBurstRunnable.run()
         } else if (!swipeBurstScheduled) {
             swipeBurstScheduled = true
-            handler.postDelayed(flushSwipeBurstRunnable, swipeBurstWindowMs)
+            wh.postDelayed(flushSwipeBurstRunnable, swipeBurstWindowMs)
         }
     }
 
     private fun drainQueuedSwipeAfterFrame() {
+        val wh = workerHandler ?: handler
         if (queuedSwipeBurstCount > 0 && isNavigationMode && !isRadialWheelOpen && !isPocketLocked && wheelMode == WheelMode.SWIPE) {
             val nextCount = queuedSwipeBurstCount
             val nextCw = queuedSwipeClockwise
             queuedSwipeBurstCount = 0
-            handler.postDelayed({
+            wh.postDelayed({
                 if (!isGestureInProgress && isNavigationMode && !isRadialWheelOpen && !isPocketLocked && wheelMode == WheelMode.SWIPE) {
                     performDirectionalSwipe(isClockwise = nextCw, burstCount = nextCount)
                 }
@@ -941,7 +1098,7 @@ class WheelRemapService : AccessibilityService() {
         }
     }
 
-    private fun resetWheelQueues() {
+    private fun resetWheelQueuesOnWorker() {
         pendingRadialDelta = 0
         radialWorkerScheduled = false
         pendingFocusDelta = 0
@@ -949,13 +1106,15 @@ class WheelRemapService : AccessibilityService() {
         pendingSwipeBurstCount = 0
         queuedSwipeBurstCount = 0
         swipeBurstScheduled = false
-        handler.removeCallbacks(processRadialWheelRunnable)
-        handler.removeCallbacks(processFocusWorkerRunnable)
-        handler.removeCallbacks(flushSwipeBurstRunnable)
+        val wh = workerHandler ?: handler
+        wh.removeCallbacks(processRadialWheelRunnable)
+        wh.removeCallbacks(processFocusWorkerRunnable)
+        wh.removeCallbacks(flushSwipeBurstRunnable)
+        wh.removeCallbacks(gestureWatchdogRunnable)
     }
 
     private fun getScreenBounds(): Rect {
-        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
         if (wm != null) {
             val b = wm.currentWindowMetrics.bounds
             if (!b.isEmpty) {
@@ -968,29 +1127,30 @@ class WheelRemapService : AccessibilityService() {
 
     private fun dispatchSingleFlightGesture(gesture: GestureDescription, durationMs: Long) {
         if (isGestureInProgress) return
+        val wh = workerHandler ?: handler
         isGestureInProgress = true
-        handler.removeCallbacks(gestureWatchdogRunnable)
-        handler.postDelayed(gestureWatchdogRunnable, durationMs + gestureWatchdogBaseMs)
+        wh.removeCallbacks(gestureWatchdogRunnable)
+        wh.postDelayed(gestureWatchdogRunnable, durationMs + gestureWatchdogBaseMs)
 
         val accepted = dispatchGesture(
             gesture,
             object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
-                    handler.removeCallbacks(gestureWatchdogRunnable)
+                    wh.removeCallbacks(gestureWatchdogRunnable)
                     isGestureInProgress = false
                     drainQueuedSwipeAfterFrame()
                 }
 
                 override fun onCancelled(gestureDescription: GestureDescription?) {
-                    handler.removeCallbacks(gestureWatchdogRunnable)
+                    wh.removeCallbacks(gestureWatchdogRunnable)
                     isGestureInProgress = false
                     queuedSwipeBurstCount = 0
                 }
             },
-            handler
+            wh
         )
         if (!accepted) {
-            handler.removeCallbacks(gestureWatchdogRunnable)
+            wh.removeCallbacks(gestureWatchdogRunnable)
             isGestureInProgress = false
             queuedSwipeBurstCount = 0
         }
@@ -1016,7 +1176,7 @@ class WheelRemapService : AccessibilityService() {
         val cx = bounds.left + w * 0.5f
         val cy = bounds.top + h * 0.5f
 
-        val sens = (WheelConfigStore.swipeSensitivity - 50) / 50f // -0.8 .. +1.0
+        val sens = (WheelConfigStore.swipeSensitivity - 50) / 50f
         val clampedBurst = burstCount.coerceIn(1, 4)
         val baseFraction = (0.24f + sens * 0.08f).coerceIn(0.14f, 0.34f)
         val burstStep = 0.06f + (sens.coerceAtLeast(0f) * 0.015f)
@@ -1117,30 +1277,6 @@ class WheelRemapService : AccessibilityService() {
         }
     }
 
-    private fun snapshotNavVolume() {
-        try {
-            val am = audioManager ?: return
-            expectedNavVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun restoreNavVolumeIfChanged() {
-        try {
-            val am = audioManager ?: return
-            if (expectedNavVolume < 0) {
-                expectedNavVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-                return
-            }
-            val current = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-            if (current != expectedNavVolume) {
-                suppressVolumeBroadcastUntil = SystemClock.uptimeMillis() + 200L
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, expectedNavVolume, 0)
-            }
-        } catch (_: Throwable) {
-        }
-    }
-
     private fun navigateUI(steps: Int) {
         if (steps == 0) return
         val forward = steps > 0
@@ -1161,7 +1297,8 @@ class WheelRemapService : AccessibilityService() {
             }
 
             if (targetIndex in items.indices) {
-                focusItem(items[targetIndex])
+                val (targetNode, cachedBounds) = items[targetIndex]
+                focusItem(targetNode, cachedBounds)
                 vibratePulse(14L)
                 return
             } else {
@@ -1173,13 +1310,14 @@ class WheelRemapService : AccessibilityService() {
                         AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
                     }
                     if (scrollable.performAction(scrollAction)) {
-                        handler.postDelayed({
+                        val wh = workerHandler ?: handler
+                        wh.postDelayed({
                             try {
                                 val updatedRoot = rootInActiveWindow ?: return@postDelayed
                                 val updatedItems = collectInteractiveNodes(updatedRoot)
-                                val edgeNode = if (forward) updatedItems.lastOrNull() else updatedItems.firstOrNull()
-                                if (edgeNode != null) {
-                                    focusItem(edgeNode)
+                                val edgePair = if (forward) updatedItems.lastOrNull() else updatedItems.firstOrNull()
+                                if (edgePair != null) {
+                                    focusItem(edgePair.first, edgePair.second)
                                 }
                             } catch (_: Throwable) {
                             }
@@ -1187,7 +1325,6 @@ class WheelRemapService : AccessibilityService() {
                         return
                     }
                 }
-                // Boundary reached with no scrollable container remaining
                 vibrateEdgeTick()
                 return
             }
@@ -1214,15 +1351,15 @@ class WheelRemapService : AccessibilityService() {
         dispatchSingleFlightGesture(gesture, 140L)
     }
 
-    private fun focusItem(target: AccessibilityNodeInfo) {
+    private fun focusItem(target: AccessibilityNodeInfo, cachedBounds: Rect?) {
         target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
         val bounds = Rect()
         target.getBoundsInScreen(bounds)
+        if (bounds.isEmpty && cachedBounds != null) {
+            bounds.set(cachedBounds)
+        }
         lastFocusedBounds = bounds
         target.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
-        if (target.isFocusable) {
-            target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        }
         if (!bounds.isEmpty) {
             overlayController?.showFocusHighlight(bounds)
         }
@@ -1230,71 +1367,60 @@ class WheelRemapService : AccessibilityService() {
 
     private fun findCurrentFocusIndex(
         root: AccessibilityNodeInfo,
-        items: List<AccessibilityNodeInfo>
+        items: List<Pair<AccessibilityNodeInfo, Rect>>
     ): Int {
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
             ?: root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         if (focused != null) {
-            val directIndex = items.indexOf(focused)
+            val directIndex = items.indexOfFirst { it.first == focused }
             if (directIndex >= 0) return directIndex
             val focusedRect = Rect()
             focused.getBoundsInScreen(focusedRect)
             if (!focusedRect.isEmpty) {
-                val rectMatch = items.indexOfFirst {
-                    val r = Rect()
-                    it.getBoundsInScreen(r)
-                    r == focusedRect
-                }
+                val rectMatch = items.indexOfFirst { it.second == focusedRect }
                 if (rectMatch >= 0) return rectMatch
             }
         }
 
         val tracked = lastFocusedBounds
         if (tracked != null && !tracked.isEmpty) {
-            val trackedIndex = items.indexOfFirst {
-                val r = Rect()
-                it.getBoundsInScreen(r)
-                r == tracked
-            }
+            val trackedIndex = items.indexOfFirst { it.second == tracked }
             if (trackedIndex >= 0) return trackedIndex
         }
         return -1
     }
 
-    private fun collectInteractiveNodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
+    private fun collectInteractiveNodes(root: AccessibilityNodeInfo): List<Pair<AccessibilityNodeInfo, Rect>> {
         val screenBounds = getScreenBounds()
-        val raw = mutableListOf<AccessibilityNodeInfo>()
+        val raw = ArrayList<Pair<AccessibilityNodeInfo, Rect>>(32)
         traverseInteractive(root, screenBounds, raw, includeFocusableOnly = false, depth = 0)
         if (raw.isEmpty()) {
             traverseInteractive(root, screenBounds, raw, includeFocusableOnly = true, depth = 0)
         }
 
-        val seenBounds = HashSet<Rect>()
+        val seenBounds = HashSet<Rect>(raw.size)
         val deduped = ArrayList<Pair<AccessibilityNodeInfo, Rect>>(raw.size)
-        for (node in raw) {
-            val r = Rect()
-            node.getBoundsInScreen(r)
-            if (!r.isEmpty && seenBounds.add(r)) {
-                deduped.add(node to r)
+        for (pair in raw) {
+            if (!pair.second.isEmpty && seenBounds.add(pair.second)) {
+                deduped.add(pair)
             }
         }
 
-        val sorted = if (scrollAxis == ScrollAxis.HORIZONTAL) {
+        return if (scrollAxis == ScrollAxis.HORIZONTAL) {
             deduped.sortedWith(compareBy({ it.second.left / 18 }, { it.second.top / 18 }))
         } else {
             deduped.sortedWith(compareBy({ it.second.top / 18 }, { it.second.left / 18 }))
         }
-        return sorted.map { it.first }
     }
 
     private fun traverseInteractive(
         node: AccessibilityNodeInfo?,
         screenBounds: Rect,
-        out: MutableList<AccessibilityNodeInfo>,
+        out: MutableList<Pair<AccessibilityNodeInfo, Rect>>,
         includeFocusableOnly: Boolean,
         depth: Int
     ) {
-        if (node == null || depth > 18 || out.size >= 160 || !node.isVisibleToUser) return
+        if (node == null || depth > 14 || out.size >= 96 || !node.isVisibleToUser) return
         val rect = Rect()
         node.getBoundsInScreen(rect)
         if (!rect.isEmpty && Rect.intersects(rect, screenBounds)) {
@@ -1304,11 +1430,12 @@ class WheelRemapService : AccessibilityService() {
                 node.isClickable || node.isCheckable
             }
             if (matches) {
-                out.add(node)
+                out.add(node to rect)
             }
         }
-        for (i in 0 until node.childCount) {
-            if (out.size >= 160) break
+        val count = node.childCount
+        for (i in 0 until count) {
+            if (out.size >= 96) break
             traverseInteractive(node.getChild(i), screenBounds, out, includeFocusableOnly, depth + 1)
         }
     }
@@ -1318,7 +1445,7 @@ class WheelRemapService : AccessibilityService() {
         preferredAxis: ScrollAxis?,
         depth: Int = 0
     ): AccessibilityNodeInfo? {
-        if (node == null || depth > 18 || !node.isVisibleToUser) return null
+        if (node == null || depth > 14 || !node.isVisibleToUser) return null
         if (node.isScrollable) {
             if (preferredAxis == null) return node
             val r = Rect()
@@ -1330,7 +1457,8 @@ class WheelRemapService : AccessibilityService() {
                 return node
             }
         }
-        for (i in 0 until node.childCount) {
+        val count = node.childCount
+        for (i in 0 until count) {
             val found = findScrollableNode(node.getChild(i), preferredAxis, depth + 1)
             if (found != null) return found
         }
@@ -1345,17 +1473,14 @@ class WheelRemapService : AccessibilityService() {
             ?: root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
 
         if (target == null && lastFocusedBounds != null) {
-            target = items.firstOrNull {
-                val r = Rect()
-                it.getBoundsInScreen(r)
-                r == lastFocusedBounds
-            }
+            target = items.firstOrNull { it.second == lastFocusedBounds }?.first
         }
 
         if (target != null) {
             clickNodeOrParent(target)
         } else if (items.isNotEmpty()) {
-            focusItem(items.first())
+            val first = items.first()
+            focusItem(first.first, first.second)
         }
     }
 
@@ -1371,51 +1496,60 @@ class WheelRemapService : AccessibilityService() {
         return false
     }
 
-    private fun getVibrator(): Vibrator? {
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    private fun initVibratorOnce() {
+        try {
+            val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
                 vm?.defaultVibrator
             } else {
                 @Suppress("DEPRECATION")
                 getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             }
+            cachedVibrator = v
+            vibratorSupported = v?.hasVibrator() == true
+            vibratorHasAmplitude = if (vibratorSupported && v != null) v.hasAmplitudeControl() else false
         } catch (_: Throwable) {
-            null
+            cachedVibrator = null
+            vibratorSupported = false
+            vibratorHasAmplitude = false
         }
     }
 
     private fun vibratePulse(baseDurationMs: Long) {
+        if (!vibratorSupported) return
         val strength = WheelConfigStore.hapticStrength
         if (strength <= 0) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastVibrateTimeMs < 55L) return
+        lastVibrateTimeMs = now
         try {
-            val vibrator = getVibrator() ?: return
-            if (!vibrator.hasVibrator()) return
-            val amplitude = if (vibrator.hasAmplitudeControl()) {
+            val vibrator = cachedVibrator ?: return
+            val amplitude = if (vibratorHasAmplitude) {
                 ((strength * 255) / 100).coerceIn(20, 255)
             } else {
                 VibrationEffect.DEFAULT_AMPLITUDE
             }
-            val scaledDuration = ((baseDurationMs * (0.6f + 0.6f * (strength / 100f))).toLong()).coerceAtLeast(10L)
+            val scaledDuration = ((baseDurationMs * (0.6f + 0.6f * (strength / 100f))).toLong()).coerceIn(10L, 65L)
             vibrator.vibrate(VibrationEffect.createOneShot(scaledDuration, amplitude))
         } catch (_: Throwable) {
         }
     }
 
     private fun vibrateEdgeTick() {
+        if (!vibratorSupported) return
         val strength = WheelConfigStore.hapticStrength
         if (strength <= 0) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastVibrateTimeMs < 75L) return
+        lastVibrateTimeMs = now
         try {
-            val vibrator = getVibrator() ?: return
-            if (!vibrator.hasVibrator()) return
-            val amplitude = if (vibrator.hasAmplitudeControl()) {
+            val vibrator = cachedVibrator ?: return
+            val amplitude = if (vibratorHasAmplitude) {
                 ((strength * 255) / 100).coerceIn(24, 255)
             } else {
                 VibrationEffect.DEFAULT_AMPLITUDE
             }
-            val timings = longArrayOf(0, 14, 42, 14)
-            val amps = intArrayOf(0, amplitude, 0, amplitude)
-            vibrator.vibrate(VibrationEffect.createWaveform(timings, amps, -1))
+            vibrator.vibrate(VibrationEffect.createOneShot(24L, amplitude))
         } catch (_: Throwable) {
         }
     }
@@ -1428,33 +1562,35 @@ class WheelRemapService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val pkg = event.packageName?.toString()
-            if (!pkg.isNullOrBlank() &&
-                pkg != packageName &&
-                pkg != "com.android.systemui" &&
-                pkg != "android"
-            ) {
-                if (pkg != currentForegroundPackage) {
-                    currentForegroundPackage = pkg
-                    if (WheelConfigStore.autoSwitchPerApp && WheelConfigStore.hasProfile(this, pkg)) {
-                        val preferred = WheelConfigStore.getProfilePreferredWheelMode(this, pkg)
-                        if (preferred != null && preferred != wheelMode) {
-                            wheelMode = preferred
-                            if (wheelMode == WheelMode.SWIPE) {
-                                lastFocusedBounds = null
-                                overlayController?.clearFocusHighlight()
+            val winId = event.windowId
+            postWorker {
+                if (!pkg.isNullOrBlank() &&
+                    pkg != packageName &&
+                    pkg != "com.android.systemui" &&
+                    pkg != "android"
+                ) {
+                    if (pkg != currentForegroundPackage) {
+                        currentForegroundPackage = pkg
+                        if (WheelConfigStore.autoSwitchPerApp && WheelConfigStore.hasProfile(this, pkg)) {
+                            val preferred = WheelConfigStore.getProfilePreferredWheelMode(this, pkg)
+                            if (preferred != null && preferred != wheelMode) {
+                                wheelMode = preferred
+                                if (wheelMode == WheelMode.SWIPE) {
+                                    lastFocusedBounds = null
+                                    overlayController?.clearFocusHighlight()
+                                }
+                                notifyStateAndForeground()
+                                logKey("AUTO PROFILE ($pkg) -> ${wheelMode.label}")
                             }
-                            notifyStateAndForeground()
-                            logKey("AUTO PROFILE ($pkg) -> ${wheelMode.label}")
                         }
                     }
                 }
-            }
 
-            val newWindowId = rootInActiveWindow?.windowId ?: -1
-            if (newWindowId != lastFocusedWindowId) {
-                lastFocusedWindowId = newWindowId
-                lastFocusedBounds = null
-                overlayController?.clearFocusHighlight()
+                if (winId >= 0 && winId != lastFocusedWindowId && pkg != packageName) {
+                    lastFocusedWindowId = winId
+                    lastFocusedBounds = null
+                    overlayController?.clearFocusHighlight()
+                }
             }
         }
     }

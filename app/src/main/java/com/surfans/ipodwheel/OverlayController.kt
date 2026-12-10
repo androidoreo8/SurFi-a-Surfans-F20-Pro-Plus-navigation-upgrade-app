@@ -60,16 +60,16 @@ class OverlayController(private val context: Context) {
                         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                         PixelFormat.TRANSLUCENT
                     ).apply {
                         gravity = Gravity.TOP or Gravity.START
-                        layoutInDisplayCutoutMode =
-                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                     }
                     wm.addView(v, params)
                     highlightView = v
+                }
+                if (view.visibility != View.VISIBLE) {
+                    view.visibility = View.VISIBLE
                 }
                 view.updatePalette(palette)
                 view.animateToTargetRect(screenRect)
@@ -86,11 +86,10 @@ class OverlayController(private val context: Context) {
                 handler.removeCallbacks(hideHighlightRunnable)
                 highlightView?.let { v ->
                     v.cancelAnimations()
-                    windowManager?.removeViewImmediate(v)
+                    v.resetRect()
+                    v.visibility = View.GONE
                 }
             } catch (_: Throwable) {
-            } finally {
-                highlightView = null
             }
         }
     }
@@ -198,13 +197,10 @@ class OverlayController(private val context: Context) {
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT
                 ).apply {
                     gravity = Gravity.CENTER
-                    layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
 
                 wm.addView(view, params)
@@ -453,12 +449,21 @@ class OverlayController(private val context: Context) {
     }
 
     fun destroy() {
-        clearFocusHighlight()
         hideBanner()
         isRadialWheelShowing = false
         isTapCaptureActive = false
         isKeepScreenOnActive = false
         handler.post {
+            handler.removeCallbacks(hideHighlightRunnable)
+            try {
+                highlightView?.let { v ->
+                    v.cancelAnimations()
+                    windowManager?.removeViewImmediate(v)
+                }
+            } catch (_: Throwable) {
+            } finally {
+                highlightView = null
+            }
             removeRadialViewImmediate()
             removeTapCaptureViewsImmediate()
             try {
@@ -599,6 +604,11 @@ class OverlayController(private val context: Context) {
             animate().cancel()
         }
 
+        fun resetRect() {
+            currentScreenRect.setEmpty()
+            targetScreenRect.setEmpty()
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             if (currentScreenRect.isEmpty) return
@@ -618,7 +628,6 @@ class OverlayController(private val context: Context) {
             }
             canvas.drawRoundRect(drawRect, radius, radius, fillPaint)
             if (palette.wheelStyle != ThemeWheelStyle.ROCKBOX) {
-                canvas.drawRoundRect(drawRect, radius, radius, outerGlowPaint)
                 canvas.drawRoundRect(drawRect, radius, radius, midGlowPaint)
             }
             canvas.drawRoundRect(drawRect, radius, radius, coreStrokePaint)
