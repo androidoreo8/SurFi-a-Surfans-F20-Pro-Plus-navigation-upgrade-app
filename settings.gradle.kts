@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "SurfansF20iPodWheel"
+rootProject.name = "SurFi"
 include(":app")

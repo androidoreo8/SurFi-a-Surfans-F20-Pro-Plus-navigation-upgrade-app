@@ -353,11 +353,11 @@ class OverlayController(private val context: Context) {
 
             scrim.setOnTouchListener { _, event ->
                 if (event.action == MotionEvent.ACTION_UP) {
-                    val dm = context.resources.displayMetrics
-                    val w = dm.widthPixels.toFloat().coerceAtLeast(1f)
-                    val h = dm.heightPixels.toFloat().coerceAtLeast(1f)
-                    val xRatio = (event.rawX / w).coerceIn(0.02f, 0.98f)
-                    val yRatio = (event.rawY / h).coerceIn(0.02f, 0.98f)
+                    val b = wm.currentWindowMetrics.bounds
+                    val w = b.width().toFloat().coerceAtLeast(1f)
+                    val h = b.height().toFloat().coerceAtLeast(1f)
+                    val xRatio = ((event.rawX - b.left) / w).coerceIn(0.02f, 0.98f)
+                    val yRatio = ((event.rawY - b.top) / h).coerceIn(0.02f, 0.98f)
                     cancelTapCapture()
                     onCaptured(xRatio, yRatio)
                     val pctX = (xRatio * 100).toInt()

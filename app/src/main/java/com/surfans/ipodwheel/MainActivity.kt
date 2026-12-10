@@ -70,7 +70,7 @@ class MainActivity : AppCompatActivity() {
 
         // Header
         val title = TextView(this).apply {
-            text = "F20 Pro+ iPod Wheel"
+            text = "SurFí"
             textSize = 21f
             setTypeface(null, Typeface.BOLD)
             setTextColor(palette.textPrimary)
@@ -78,7 +78,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(title)
 
         val subtitle = TextView(this).apply {
-            text = "iPod Click-Wheel & Customizable Radial Controls"
+            text = "Surfans F20 Pro+ Wheel & Radial Controls"
             textSize = 12f
             setTextColor(palette.textSecondary)
             setPadding(0, dp(2), 0, dp(12))
@@ -204,14 +204,14 @@ class MainActivity : AppCompatActivity() {
         controlsCard.addView(controlsHeader)
 
         val instructions = TextView(this).apply {
-            text = "• Play/Pause Hold: Toggle iPod Nav <-> Volume/Media\n" +
+            text = "• Play/Pause Hold: Toggle Nav <-> Volume / Media\n" +
                 "• Play/Pause Tap: Home (Nav) | Play/Pause (Vol)\n" +
                 "• Center Hold (Any Mode): Open / Cancel Radial Wheel\n" +
                 "• Center Tap: Select / OK (or Confirm in Wheel)\n" +
                 "• [Nav] Reverse: Back (Tap) | Vertical <-> Horiz (Hold)\n" +
                 "• [Nav] Forward: Recents (Tap) | Focus <-> Swipe (Hold)\n" +
                 "• [Vol/Media] Reverse / Forward Hold: Seek Backward / Forward\n" +
-                "• [Swipe Mode] CCW = Up/Left, CW = Down/Right"
+                "• [Swipe Mode] CCW = Up/Left, CW = Down/Right (from center)"
             textSize = 12.5f
             setLineSpacing(0f, 1.22f)
             setTextColor(palette.textPrimary)
@@ -503,7 +503,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                             .setTitle("Accessibility Service Required")
-                            .setMessage("Enable F20 iPod Wheel in Accessibility Settings first to capture a screen tap over other apps.")
+                            .setMessage("Enable SurFí in Accessibility Settings first to capture a screen tap over other apps.")
                             .setPositiveButton("OK", null)
                             .show()
                     }
@@ -606,7 +606,7 @@ class MainActivity : AppCompatActivity() {
             if (enabled && running) Color.parseColor("#69F0AE") else Color.parseColor("#FF5252")
         )
 
-        modeText.text = "Mode: ${if (WheelRemapService.isNavigationMode) "iPod Navigation" else "Volume / Media"}"
+        modeText.text = "Mode: ${if (WheelRemapService.isNavigationMode) "Navigation Mode" else "Volume / Media Mode"}"
         axisWheelText.text = "Axis: ${WheelRemapService.scrollAxis.label}  •  Wheel: ${WheelRemapService.wheelMode.label}"
 
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager

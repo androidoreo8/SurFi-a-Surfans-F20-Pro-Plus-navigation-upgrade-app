@@ -152,7 +152,7 @@ class RadialWheelView(
         val ringMidRadius = (wheelRadius + hubRadius) * 0.5f
         val ringThickness = wheelRadius - hubRadius
 
-        // Outer iPod-inspired frosted disc
+        // Outer frosted radial disc
         wheelBgPaint.color = WheelConfigStore.withAlpha(palette.surfaceDeep, 240)
         canvas.drawCircle(cx, cy, wheelRadius, wheelBgPaint)
 
@@ -229,7 +229,7 @@ class RadialWheelView(
             canvas.drawText(label, slotCx, slotCy + 14f * density, slotLabelPaint)
         }
 
-        // Center hub (classic iPod center button)
+        // Center selection hub
         hubBgPaint.color = palette.surfaceCard
         canvas.drawCircle(cx, cy, hubRadius, hubBgPaint)
 
