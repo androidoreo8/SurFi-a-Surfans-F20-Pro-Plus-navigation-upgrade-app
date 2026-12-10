@@ -59,6 +59,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var invertCheckbox: CheckBox
     private lateinit var screenOffCheckbox: CheckBox
     private lateinit var autoSwitchCheckbox: CheckBox
+    private lateinit var reduceAnimCheckbox: CheckBox
     private lateinit var centerVolBtn: Button
 
     private lateinit var batteryButton: Button
@@ -317,6 +318,12 @@ class MainActivity : AppCompatActivity() {
         ) { WheelConfigStore.setAutoSwitchPerApp(this, it) }
         tuningCard.addView(autoSwitchCheckbox)
 
+        reduceAnimCheckbox = createToggleRow(
+            label = "No Animation / Anti-Lag Mode (Snap Overlays)",
+            checked = WheelConfigStore.reduceAnimations
+        ) { WheelConfigStore.setReduceAnimations(this, it) }
+        tuningCard.addView(reduceAnimCheckbox)
+
         val resetDefaultsBtn = createCompactButton("Reset Wheel Feel to Defaults", accent = false).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -523,6 +530,7 @@ class MainActivity : AppCompatActivity() {
         invertCheckbox.isChecked = WheelConfigStore.invertWheelDirection
         screenOffCheckbox.isChecked = WheelConfigStore.screenOffVolumePassthrough
         autoSwitchCheckbox.isChecked = WheelConfigStore.autoSwitchPerApp
+        reduceAnimCheckbox.isChecked = WheelConfigStore.reduceAnimations
         centerVolBtn.text = "Vol-Mode Center: ${WheelConfigStore.centerVolAction.label}"
     }
 

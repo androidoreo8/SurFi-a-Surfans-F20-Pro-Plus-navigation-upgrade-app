@@ -117,6 +117,12 @@ class RadialWheelView(
         selectedIndex = normalized
 
         val target = angleForIndex(normalized)
+        if (WheelConfigStore.reduceAnimations) {
+            angleAnimator?.cancel()
+            animatedAngleDeg = target
+            invalidate()
+            return
+        }
         val start = animatedAngleDeg
         var delta = (target - start) % 360f
         if (delta > 180f) delta -= 360f

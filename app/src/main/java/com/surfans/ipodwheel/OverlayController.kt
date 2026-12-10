@@ -45,42 +45,63 @@ class OverlayController(private val context: Context) {
     var isKeepScreenOnActive: Boolean = false
         private set
 
+    private val highlightLock = Any()
+    private val pendingHighlightRect = Rect()
+    private var highlightUpdatePending = false
+
     private val hideHighlightRunnable = Runnable { clearFocusHighlight() }
     private val hideBannerRunnable = Runnable { hideBanner() }
 
-    fun showFocusHighlight(screenRect: Rect) {
-        handler.post {
-            try {
-                val wm = windowManager ?: return@post
-                val palette = WheelConfigStore.resolvePalette(context)
-                val view = highlightView ?: FocusHighlightView(context, palette).also { v ->
-                    val params = WindowManager.LayoutParams(
-                        WindowManager.LayoutParams.MATCH_PARENT,
-                        WindowManager.LayoutParams.MATCH_PARENT,
-                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                        PixelFormat.TRANSLUCENT
-                    ).apply {
-                        gravity = Gravity.TOP or Gravity.START
-                    }
-                    wm.addView(v, params)
-                    highlightView = v
+    private val showHighlightRunnable = Runnable {
+        highlightUpdatePending = false
+        val targetCopy = synchronized(highlightLock) {
+            Rect(pendingHighlightRect)
+        }
+        if (targetCopy.isEmpty) return@Runnable
+        try {
+            val wm = windowManager ?: return@Runnable
+            val palette = WheelConfigStore.resolvePalette(context)
+            val view = highlightView ?: FocusHighlightView(context, palette).also { v ->
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
                 }
-                if (view.visibility != View.VISIBLE) {
-                    view.visibility = View.VISIBLE
-                }
-                view.updatePalette(palette)
-                view.animateToTargetRect(screenRect)
-                handler.removeCallbacks(hideHighlightRunnable)
-                handler.postDelayed(hideHighlightRunnable, 4000L)
-            } catch (_: Throwable) {
+                wm.addView(v, params)
+                highlightView = v
             }
+            if (view.visibility != View.VISIBLE) {
+                view.visibility = View.VISIBLE
+            }
+            view.updatePalette(palette)
+            view.animateToTargetRect(targetCopy, snapImmediately = WheelConfigStore.reduceAnimations)
+            handler.removeCallbacks(hideHighlightRunnable)
+            handler.postDelayed(hideHighlightRunnable, 4000L)
+        } catch (_: Throwable) {
         }
     }
 
+    fun showFocusHighlight(screenRect: Rect) {
+        synchronized(highlightLock) {
+            pendingHighlightRect.set(screenRect)
+            if (highlightUpdatePending) return
+            highlightUpdatePending = true
+        }
+        handler.post(showHighlightRunnable)
+    }
+
     fun clearFocusHighlight() {
+        synchronized(highlightLock) {
+            pendingHighlightRect.setEmpty()
+            highlightUpdatePending = false
+        }
+        handler.removeCallbacks(showHighlightRunnable)
         handler.post {
             try {
                 handler.removeCallbacks(hideHighlightRunnable)
@@ -121,6 +142,7 @@ class OverlayController(private val context: Context) {
                     )
                 }
 
+                val reduceAnim = WheelConfigStore.reduceAnimations
                 val formattedText = if (style == ThemeWheelStyle.ROCKBOX) "[ ${text.uppercase()} ]" else text
                 val pill = TextView(context).apply {
                     this.text = formattedText
@@ -137,9 +159,15 @@ class OverlayController(private val context: Context) {
                         ((if (compact) 7f else 9f) * density).toInt()
                     )
                     background = bg
-                    alpha = 0f
-                    scaleX = 0.92f
-                    scaleY = 0.92f
+                    if (reduceAnim) {
+                        alpha = 1f
+                        scaleX = 1f
+                        scaleY = 1f
+                    } else {
+                        alpha = 0f
+                        scaleX = 0.92f
+                        scaleY = 0.92f
+                    }
                 }
 
                 val params = WindowManager.LayoutParams(
@@ -157,13 +185,15 @@ class OverlayController(private val context: Context) {
 
                 wm.addView(pill, params)
                 bannerView = pill
-                pill.animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(150L)
-                    .setInterpolator(DecelerateInterpolator())
-                    .start()
+                if (!reduceAnim) {
+                    pill.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(140L)
+                        .setInterpolator(DecelerateInterpolator())
+                        .start()
+                }
 
                 handler.removeCallbacks(hideBannerRunnable)
                 handler.postDelayed(hideBannerRunnable, 1500L)
@@ -184,11 +214,18 @@ class OverlayController(private val context: Context) {
                 removeRadialViewImmediate()
 
                 val palette = WheelConfigStore.resolvePalette(context)
+                val reduceAnim = WheelConfigStore.reduceAnimations
                 val view = RadialWheelView(context, palette).apply {
                     setData(palette, slots, initialIndex, nowPlaying)
-                    alpha = 0f
-                    scaleX = 0.86f
-                    scaleY = 0.86f
+                    if (reduceAnim) {
+                        alpha = 1f
+                        scaleX = 1f
+                        scaleY = 1f
+                    } else {
+                        alpha = 0f
+                        scaleX = 0.86f
+                        scaleY = 0.86f
+                    }
                 }
 
                 val params = WindowManager.LayoutParams(
@@ -205,13 +242,15 @@ class OverlayController(private val context: Context) {
 
                 wm.addView(view, params)
                 radialWheelView = view
-                view.animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(180L)
-                    .setInterpolator(OvershootInterpolator(1.05f))
-                    .start()
+                if (!reduceAnim) {
+                    view.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(160L)
+                        .setInterpolator(OvershootInterpolator(1.05f))
+                        .start()
+                }
             } catch (_: Throwable) {
                 isRadialWheelShowing = false
             }
@@ -233,11 +272,16 @@ class OverlayController(private val context: Context) {
             try {
                 val view = radialWheelView ?: return@post
                 view.animate().cancel()
+                if (WheelConfigStore.reduceAnimations) {
+                    windowManager?.removeViewImmediate(view)
+                    radialWheelView = null
+                    return@post
+                }
                 view.animate()
                     .alpha(0f)
                     .scaleX(0.90f)
                     .scaleY(0.90f)
-                    .setDuration(120L)
+                    .setDuration(110L)
                     .setInterpolator(DecelerateInterpolator())
                     .withEndAction {
                         try {
@@ -530,13 +574,6 @@ class OverlayController(private val context: Context) {
         private val targetScreenRect = RectF()
         private val drawRect = RectF()
         private val locationOnScreen = IntArray(2)
-        private var rectAnimator: ValueAnimator? = null
-
-        private val outerGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 10f * density
-        }
-
         private val midGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 5.5f * density
@@ -551,56 +588,73 @@ class OverlayController(private val context: Context) {
             style = Paint.Style.FILL
         }
 
+        private val rectAnimator: ValueAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 95L
+            interpolator = DecelerateInterpolator(1.6f)
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                currentScreenRect.set(
+                    lerp(startScreenRect.left, targetScreenRect.left, t),
+                    lerp(startScreenRect.top, targetScreenRect.top, t),
+                    lerp(startScreenRect.right, targetScreenRect.right, t),
+                    lerp(startScreenRect.bottom, targetScreenRect.bottom, t)
+                )
+                invalidate()
+            }
+        }
+
         init {
             applyPalettePaints()
         }
 
         fun updatePalette(newPalette: MaterialYouPalette) {
+            if (palette.themeId == newPalette.themeId && palette.accent == newPalette.accent) {
+                return
+            }
             palette = newPalette
             applyPalettePaints()
         }
 
         private fun applyPalettePaints() {
-            outerGlowPaint.color = WheelConfigStore.withAlpha(palette.accent, 34)
             midGlowPaint.color = WheelConfigStore.withAlpha(palette.accent, 78)
             coreStrokePaint.color = palette.accent
             fillPaint.color = WheelConfigStore.withAlpha(palette.accent, 28)
         }
 
-        fun animateToTargetRect(rect: Rect) {
-            rectAnimator?.cancel()
+        fun animateToTargetRect(rect: Rect, snapImmediately: Boolean) {
             val newTarget = RectF(rect)
-            if (currentScreenRect.isEmpty) {
+            if (snapImmediately) {
+                rectAnimator.cancel()
+                animate().cancel()
                 currentScreenRect.set(newTarget)
                 targetScreenRect.set(newTarget)
-                alpha = 0f
-                animate().alpha(1f).setDuration(110L).start()
+                alpha = 1f
                 invalidate()
                 return
             }
 
+            if (currentScreenRect.isEmpty) {
+                rectAnimator.cancel()
+                currentScreenRect.set(newTarget)
+                targetScreenRect.set(newTarget)
+                alpha = 0f
+                animate().alpha(1f).setDuration(90L).start()
+                invalidate()
+                return
+            }
+
+            if (newTarget == targetScreenRect) {
+                return
+            }
+
+            rectAnimator.cancel()
             startScreenRect.set(currentScreenRect)
             targetScreenRect.set(newTarget)
-            rectAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 125L
-                interpolator = DecelerateInterpolator(1.8f)
-                addUpdateListener { anim ->
-                    val t = anim.animatedValue as Float
-                    currentScreenRect.set(
-                        lerp(startScreenRect.left, targetScreenRect.left, t),
-                        lerp(startScreenRect.top, targetScreenRect.top, t),
-                        lerp(startScreenRect.right, targetScreenRect.right, t),
-                        lerp(startScreenRect.bottom, targetScreenRect.bottom, t)
-                    )
-                    invalidate()
-                }
-                start()
-            }
+            rectAnimator.start()
         }
 
         fun cancelAnimations() {
-            rectAnimator?.cancel()
-            rectAnimator = null
+            rectAnimator.cancel()
             animate().cancel()
         }
 

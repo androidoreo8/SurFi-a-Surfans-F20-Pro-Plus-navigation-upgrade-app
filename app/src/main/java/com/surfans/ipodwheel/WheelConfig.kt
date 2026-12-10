@@ -122,6 +122,7 @@ object WheelConfigStore {
     const val DEFAULT_INVERT_WHEEL = false
     const val DEFAULT_SCREEN_OFF_PASSTHROUGH = true
     const val DEFAULT_AUTO_SWITCH_APP = true
+    const val DEFAULT_REDUCE_ANIMATIONS = false
 
     private const val PREFS_NAME = "f20_wheel_prefs"
     private const val KEY_INVERT_WHEEL = "invert_wheel"
@@ -137,6 +138,7 @@ object WheelConfigStore {
     private const val KEY_HAPTIC_STRENGTH = "haptic_strength"
     private const val KEY_CENTER_VOL_ACTION = "center_vol_action"
     private const val KEY_AUTO_SWITCH_APP = "auto_switch_per_app"
+    private const val KEY_REDUCE_ANIMATIONS = "reduce_animations"
     private const val KEY_THEME_ID = "selected_theme_id"
     private const val KEY_APP_PROFILES = "app_profile_packages"
     private const val KEY_PROFILE_LABEL_PREFIX = "profile_label_"
@@ -162,7 +164,10 @@ object WheelConfigStore {
     @Volatile var hapticStrength: Int = DEFAULT_HAPTIC_STRENGTH; private set
     @Volatile var centerVolAction: CenterVolAction = CenterVolAction.SMART_FOCUS_OR_PLAY; private set
     @Volatile var autoSwitchPerApp: Boolean = DEFAULT_AUTO_SWITCH_APP; private set
+    @Volatile var reduceAnimations: Boolean = DEFAULT_REDUCE_ANIMATIONS; private set
     @Volatile var selectedTheme: SurfiThemeId = SurfiThemeId.MATERIAL_YOU; private set
+    @Volatile private var cachedPalette: MaterialYouPalette? = null
+    @Volatile private var cachedPaletteTheme: SurfiThemeId? = null
 
     private fun defaultActionFor(dir: CardinalDirection): RadialActionType = when (dir) {
         CardinalDirection.TOP -> RadialActionType.QUICK_SETTINGS
@@ -192,6 +197,7 @@ object WheelConfigStore {
             prefs.getString(KEY_CENTER_VOL_ACTION, CenterVolAction.SMART_FOCUS_OR_PLAY.name)
         )
         autoSwitchPerApp = prefs.getBoolean(KEY_AUTO_SWITCH_APP, DEFAULT_AUTO_SWITCH_APP)
+        reduceAnimations = prefs.getBoolean(KEY_REDUCE_ANIMATIONS, DEFAULT_REDUCE_ANIMATIONS)
         selectedTheme = SurfiThemeId.fromId(prefs.getString(KEY_THEME_ID, SurfiThemeId.MATERIAL_YOU.id))
     }
 
@@ -408,6 +414,7 @@ object WheelConfigStore {
     fun setHideFromRecents(context: Context, hide: Boolean) = setBooleanPref(context, KEY_HIDE_FROM_RECENTS, hide)
     fun setScreenOffVolumePassthrough(context: Context, enabled: Boolean) = setBooleanPref(context, KEY_SCREEN_OFF_PASSTHROUGH, enabled)
     fun setAutoSwitchPerApp(context: Context, enabled: Boolean) = setBooleanPref(context, KEY_AUTO_SWITCH_APP, enabled)
+    fun setReduceAnimations(context: Context, enabled: Boolean) = setBooleanPref(context, KEY_REDUCE_ANIMATIONS, enabled)
     fun setWheelSlotCount(context: Context, count: Int) = setIntPref(context, KEY_WHEEL_SLOT_COUNT, if (count >= 8) 8 else 4)
     fun setSwipeSensitivity(context: Context, value: Int) = setIntPref(context, KEY_SWIPE_SENSITIVITY, value.coerceIn(10, 100))
     fun setWheelDebounceMs(context: Context, value: Int) = setIntPref(context, KEY_WHEEL_DEBOUNCE_MS, value.coerceIn(20, 110))
@@ -424,6 +431,8 @@ object WheelConfigStore {
 
     fun setSelectedTheme(context: Context, themeId: SurfiThemeId) {
         selectedTheme = themeId
+        cachedPalette = null
+        cachedPaletteTheme = null
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_THEME_ID, themeId.id)
@@ -440,6 +449,7 @@ object WheelConfigStore {
             .putBoolean(KEY_INVERT_WHEEL, DEFAULT_INVERT_WHEEL)
             .putBoolean(KEY_SCREEN_OFF_PASSTHROUGH, DEFAULT_SCREEN_OFF_PASSTHROUGH)
             .putBoolean(KEY_AUTO_SWITCH_APP, DEFAULT_AUTO_SWITCH_APP)
+            .putBoolean(KEY_REDUCE_ANIMATIONS, DEFAULT_REDUCE_ANIMATIONS)
             .putString(KEY_CENTER_VOL_ACTION, CenterVolAction.SMART_FOCUS_OR_PLAY.name)
             .apply()
         load(context)
@@ -452,8 +462,15 @@ object WheelConfigStore {
     }
 
     fun resolvePalette(context: Context): MaterialYouPalette {
+        val existing = cachedPalette
+        if (existing != null && cachedPaletteTheme == selectedTheme) {
+            return existing
+        }
         load(context)
-        return ThemePresets.resolve(context, selectedTheme)
+        val resolved = ThemePresets.resolve(context, selectedTheme)
+        cachedPalette = resolved
+        cachedPaletteTheme = selectedTheme
+        return resolved
     }
 
     fun withAlpha(color: Int, alpha: Int): Int =
