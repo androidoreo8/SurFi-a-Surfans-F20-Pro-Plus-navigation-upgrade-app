@@ -383,6 +383,70 @@ class RadialWheelView(
                 canvas.drawLine(cx - r * 0.05f, cy - r * 0.30f, cx + r * 0.30f, cy - r * 0.30f, iconPaint)
                 canvas.drawLine(cx + r * 0.30f, cy - r * 0.30f, cx + r * 0.30f, cy + r * 0.05f, iconPaint)
             }
+            RadialActionType.MUSIC_SHUFFLE -> {
+                // Crossing shuffle arrows
+                canvas.drawLine(cx - r * 0.72f, cy + r * 0.40f, cx + r * 0.72f, cy - r * 0.40f, iconPaint)
+                canvas.drawLine(cx - r * 0.72f, cy - r * 0.40f, cx - r * 0.16f, cy - r * 0.09f, iconPaint)
+                canvas.drawLine(cx + r * 0.16f, cy + r * 0.09f, cx + r * 0.72f, cy + r * 0.40f, iconPaint)
+                canvas.drawLine(cx + r * 0.42f, cy - r * 0.56f, cx + r * 0.72f, cy - r * 0.40f, iconPaint)
+                canvas.drawLine(cx + r * 0.48f, cy - r * 0.10f, cx + r * 0.72f, cy - r * 0.40f, iconPaint)
+                canvas.drawLine(cx + r * 0.42f, cy + r * 0.56f, cx + r * 0.72f, cy + r * 0.40f, iconPaint)
+                canvas.drawLine(cx + r * 0.48f, cy + r * 0.10f, cx + r * 0.72f, cy + r * 0.40f, iconPaint)
+            }
+            RadialActionType.MUSIC_REPEAT -> {
+                arcRect.set(cx - r * 0.68f, cy - r * 0.54f, cx + r * 0.68f, cy + r * 0.54f)
+                canvas.drawRoundRect(arcRect, r * 0.35f, r * 0.35f, iconPaint)
+                canvas.drawLine(cx + r * 0.18f, cy - r * 0.74f, cx + r * 0.45f, cy - r * 0.54f, iconPaint)
+                canvas.drawLine(cx + r * 0.18f, cy - r * 0.34f, cx + r * 0.45f, cy - r * 0.54f, iconPaint)
+            }
+            RadialActionType.MUSIC_LIKE -> {
+                iconPath.reset()
+                iconPath.moveTo(cx, cy + r * 0.68f)
+                iconPath.cubicTo(
+                    cx - r * 0.92f, cy + r * 0.10f,
+                    cx - r * 0.72f, cy - r * 0.75f,
+                    cx, cy - r * 0.25f
+                )
+                iconPath.cubicTo(
+                    cx + r * 0.72f, cy - r * 0.75f,
+                    cx + r * 0.92f, cy + r * 0.10f,
+                    cx, cy + r * 0.68f
+                )
+                iconPath.close()
+                canvas.drawPath(iconPath, iconPaint)
+            }
+            RadialActionType.MUSIC_ADD_PLAYLIST -> {
+                canvas.drawLine(cx - r * 0.72f, cy - r * 0.42f, cx + r * 0.28f, cy - r * 0.42f, iconPaint)
+                canvas.drawLine(cx - r * 0.72f, cy, cx + r * 0.10f, cy, iconPaint)
+                canvas.drawLine(cx - r * 0.72f, cy + r * 0.42f, cx + r * 0.10f, cy + r * 0.42f, iconPaint)
+                canvas.drawLine(cx + r * 0.48f, cy - r * 0.10f, cx + r * 0.48f, cy + r * 0.62f, iconPaint)
+                canvas.drawLine(cx + r * 0.14f, cy + r * 0.26f, cx + r * 0.82f, cy + r * 0.26f, iconPaint)
+            }
+            RadialActionType.MUSIC_LIBRARY -> {
+                canvas.drawLine(cx - r * 0.55f, cy - r * 0.58f, cx - r * 0.55f, cy + r * 0.58f, iconPaint)
+                canvas.drawLine(cx - r * 0.15f, cy - r * 0.58f, cx - r * 0.15f, cy + r * 0.58f, iconPaint)
+                canvas.drawLine(cx + r * 0.25f, cy - r * 0.50f, cx + r * 0.62f, cy + r * 0.55f, iconPaint)
+            }
+            RadialActionType.MUSIC_QUEUE -> {
+                canvas.drawLine(cx - r * 0.68f, cy - r * 0.46f, cx + r * 0.68f, cy - r * 0.46f, iconPaint)
+                canvas.drawLine(cx - r * 0.68f, cy, cx + r * 0.68f, cy, iconPaint)
+                canvas.drawLine(cx - r * 0.68f, cy + r * 0.46f, cx + r * 0.68f, cy + r * 0.46f, iconPaint)
+            }
+            RadialActionType.MUSIC_SEARCH -> {
+                canvas.drawCircle(cx - r * 0.14f, cy - r * 0.14f, r * 0.48f, iconPaint)
+                canvas.drawLine(cx + r * 0.20f, cy + r * 0.20f, cx + r * 0.68f, cy + r * 0.68f, iconPaint)
+            }
+            RadialActionType.MUSIC_CUSTOM_LABEL -> {
+                val b = r * 0.68f
+                canvas.drawRoundRect(cx - b, cy - r * 0.48f, cx + b, cy + r * 0.48f, 4f * density, 4f * density, iconPaint)
+                canvas.drawCircle(cx - r * 0.30f, cy, r * 0.10f, iconFillPaint)
+                canvas.drawCircle(cx, cy, r * 0.10f, iconFillPaint)
+                canvas.drawCircle(cx + r * 0.30f, cy, r * 0.10f, iconFillPaint)
+            }
+            RadialActionType.SCREEN_TAP_MACRO -> {
+                canvas.drawCircle(cx, cy, r * 0.66f, iconPaint)
+                canvas.drawCircle(cx, cy, r * 0.24f, iconFillPaint)
+            }
         }
     }
 }

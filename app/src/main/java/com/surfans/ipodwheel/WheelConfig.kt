@@ -38,7 +38,16 @@ enum class RadialActionType(val id: String, val defaultLabel: String) {
     HOME("home", "Home"),
     MEDIA_PLAY_PAUSE("media_play_pause", "Play / Pause"),
     MUTE_TOGGLE("mute_toggle", "Mute / Unmute"),
-    LAUNCH_APP("launch_app", "Launch App");
+    LAUNCH_APP("launch_app", "Launch App"),
+    MUSIC_SHUFFLE("music_shuffle", "Shuffle"),
+    MUSIC_REPEAT("music_repeat", "Repeat"),
+    MUSIC_LIKE("music_like", "Like / Fav"),
+    MUSIC_ADD_PLAYLIST("music_add_playlist", "Add Playlist"),
+    MUSIC_LIBRARY("music_library", "Library"),
+    MUSIC_QUEUE("music_queue", "Queue"),
+    MUSIC_SEARCH("music_search", "Search Music"),
+    MUSIC_CUSTOM_LABEL("music_custom_label", "Custom Button"),
+    SCREEN_TAP_MACRO("screen_tap_macro", "Tap Spot");
 
     companion object {
         fun fromId(id: String?): RadialActionType =
@@ -50,7 +59,10 @@ data class RadialSlotConfig(
     val direction: CardinalDirection,
     val actionType: RadialActionType,
     val customLabel: String? = null,
-    val packageName: String? = null
+    val packageName: String? = null,
+    val matchQuery: String? = null,
+    val tapXRatio: Float = -1f,
+    val tapYRatio: Float = -1f
 ) {
     val displayLabel: String
         get() = customLabel?.takeIf { it.isNotBlank() } ?: actionType.defaultLabel
@@ -73,6 +85,9 @@ object WheelConfigStore {
     private const val KEY_SLOT_TYPE_PREFIX = "radial_type_"
     private const val KEY_SLOT_LABEL_PREFIX = "radial_label_"
     private const val KEY_SLOT_PKG_PREFIX = "radial_pkg_"
+    private const val KEY_SLOT_QUERY_PREFIX = "radial_query_"
+    private const val KEY_SLOT_TAP_X_PREFIX = "radial_tapx_"
+    private const val KEY_SLOT_TAP_Y_PREFIX = "radial_tapy_"
 
     @Volatile
     var invertWheelDirection: Boolean = false
@@ -83,7 +98,7 @@ object WheelConfigStore {
 
     private fun defaultSlots(): List<RadialSlotConfig> = listOf(
         RadialSlotConfig(CardinalDirection.TOP, RadialActionType.QUICK_SETTINGS),
-        RadialSlotConfig(CardinalDirection.RIGHT, RadialActionType.NOTIFICATIONS),
+        RadialSlotConfig(CardinalDirection.RIGHT, RadialActionType.MUSIC_SHUFFLE),
         RadialSlotConfig(CardinalDirection.BOTTOM, RadialActionType.LOCK_SCREEN),
         RadialSlotConfig(CardinalDirection.LEFT, RadialActionType.TOGGLE_SWIPE_MODE)
     )
@@ -99,14 +114,22 @@ object WheelConfigStore {
             val actionType = RadialActionType.fromId(typeId)
             val label = prefs.getString("$KEY_SLOT_LABEL_PREFIX${dir.name}", null)
             val pkg = prefs.getString("$KEY_SLOT_PKG_PREFIX${dir.name}", null)
-            if (actionType == RadialActionType.LAUNCH_APP && pkg.isNullOrBlank()) {
-                def
-            } else {
-                RadialSlotConfig(
+            val query = prefs.getString("$KEY_SLOT_QUERY_PREFIX${dir.name}", null)
+            val tapX = prefs.getFloat("$KEY_SLOT_TAP_X_PREFIX${dir.name}", -1f)
+            val tapY = prefs.getFloat("$KEY_SLOT_TAP_Y_PREFIX${dir.name}", -1f)
+
+            when {
+                actionType == RadialActionType.LAUNCH_APP && pkg.isNullOrBlank() -> def
+                actionType == RadialActionType.MUSIC_CUSTOM_LABEL && query.isNullOrBlank() -> def
+                actionType == RadialActionType.SCREEN_TAP_MACRO && (tapX < 0f || tapY < 0f) -> def
+                else -> RadialSlotConfig(
                     direction = dir,
                     actionType = actionType,
                     customLabel = label,
-                    packageName = pkg
+                    packageName = pkg,
+                    matchQuery = query,
+                    tapXRatio = tapX,
+                    tapYRatio = tapY
                 )
             }
         }
@@ -133,13 +156,19 @@ object WheelConfigStore {
         direction: CardinalDirection,
         actionType: RadialActionType,
         customLabel: String? = null,
-        packageName: String? = null
+        packageName: String? = null,
+        matchQuery: String? = null,
+        tapXRatio: Float = -1f,
+        tapYRatio: Float = -1f
     ) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString("$KEY_SLOT_TYPE_PREFIX${direction.name}", actionType.id)
             .putString("$KEY_SLOT_LABEL_PREFIX${direction.name}", customLabel)
             .putString("$KEY_SLOT_PKG_PREFIX${direction.name}", packageName)
+            .putString("$KEY_SLOT_QUERY_PREFIX${direction.name}", matchQuery)
+            .putFloat("$KEY_SLOT_TAP_X_PREFIX${direction.name}", tapXRatio)
+            .putFloat("$KEY_SLOT_TAP_Y_PREFIX${direction.name}", tapYRatio)
             .apply()
         load(context)
     }

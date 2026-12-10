@@ -10,12 +10,13 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -31,6 +32,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modeText: TextView
     private lateinit var axisWheelText: TextView
     private lateinit var batteryButton: Button
+    private lateinit var notifAccessButton: Button
     private lateinit var invertWheelCheckbox: CheckBox
     private lateinit var logText: TextView
 
@@ -130,6 +132,18 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(batteryButton)
 
+        notifAccessButton = createPillButton("3. Optional: Notification Access (Seek & BG)", accent = false).apply {
+            layoutParams = marginBottomParams(dp(8))
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } catch (_: Throwable) {
+                    startActivity(Intent(Settings.ACTION_SETTINGS))
+                }
+            }
+        }
+        root.addView(notifAccessButton)
+
         invertWheelCheckbox = CheckBox(this).apply {
             text = "Invert Focus Wheel Scroll Direction"
             textSize = 13f
@@ -153,7 +167,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(radialHeader)
 
         val radialHint = TextView(this).apply {
-            text = "Tap any direction to assign a system control, mode toggle, or app:"
+            text = "Tap any direction to assign a music action, system control, tap spot, or app:"
             textSize = 12f
             setTextColor(palette.textSecondary)
             setPadding(0, 0, 0, dp(8))
@@ -192,11 +206,12 @@ class MainActivity : AppCompatActivity() {
         val instructions = TextView(this).apply {
             text = "• Play/Pause Hold: Toggle iPod Nav <-> Volume/Media\n" +
                 "• Play/Pause Tap: Home (Nav) | Play/Pause (Vol)\n" +
-                "• Center Hold: Open / Cancel 4-Way Radial Wheel\n" +
+                "• Center Hold (Any Mode): Open / Cancel Radial Wheel\n" +
                 "• Center Tap: Select / OK (or Confirm in Wheel)\n" +
-                "• Reverse Tap: Back  |  Hold: Vertical <-> Horizontal\n" +
-                "• Forward Tap: Recents  |  Hold: Focus <-> Swipe Mode\n" +
-                "• Swipe Mode: CCW = Up/Left, CW = Down/Right"
+                "• [Nav] Reverse: Back (Tap) | Vertical <-> Horiz (Hold)\n" +
+                "• [Nav] Forward: Recents (Tap) | Focus <-> Swipe (Hold)\n" +
+                "• [Vol/Media] Reverse / Forward Hold: Seek Backward / Forward\n" +
+                "• [Swipe Mode] CCW = Up/Left, CW = Down/Right"
             textSize = 12.5f
             setLineSpacing(0f, 1.22f)
             setTextColor(palette.textPrimary)
@@ -314,7 +329,7 @@ class MainActivity : AppCompatActivity() {
             ).apply {
                 this.rightMargin = rightMargin
             }
-            setOnClickListener { showActionPicker(direction) }
+            setOnClickListener { showCategoryPicker(direction) }
         }
 
         val dirLabel = TextView(this).apply {
@@ -353,7 +368,62 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showActionPicker(direction: CardinalDirection) {
+    private fun showCategoryPicker(direction: CardinalDirection) {
+        val categories = arrayOf(
+            "Music Player Actions...",
+            "System & Navigation Controls...",
+            "Launch an App..."
+        )
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("${direction.label} Direction")
+            .setItems(categories) { _, idx ->
+                when (idx) {
+                    0 -> showMusicActionPicker(direction)
+                    1 -> showSystemActionPicker(direction)
+                    else -> showAppPicker(direction)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showMusicActionPicker(direction: CardinalDirection) {
+        val options = listOf(
+            RadialActionType.MUSIC_SHUFFLE,
+            RadialActionType.MUSIC_REPEAT,
+            RadialActionType.MUSIC_LIKE,
+            RadialActionType.MUSIC_ADD_PLAYLIST,
+            RadialActionType.MUSIC_LIBRARY,
+            RadialActionType.MUSIC_QUEUE,
+            RadialActionType.MUSIC_SEARCH,
+            RadialActionType.MUSIC_CUSTOM_LABEL,
+            RadialActionType.SCREEN_TAP_MACRO
+        )
+        val labels = options.map {
+            when (it) {
+                RadialActionType.MUSIC_CUSTOM_LABEL -> "Custom Button Label..."
+                RadialActionType.SCREEN_TAP_MACRO -> "Capture Screen Tap Spot..."
+                else -> it.defaultLabel
+            }
+        }.toTypedArray()
+
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("${direction.label}: Music Action")
+            .setItems(labels) { _, which ->
+                when (val chosen = options[which]) {
+                    RadialActionType.MUSIC_CUSTOM_LABEL -> showCustomLabelDialog(direction)
+                    RadialActionType.SCREEN_TAP_MACRO -> showTapCaptureDialog(direction)
+                    else -> {
+                        WheelConfigStore.saveSlot(this, direction, chosen)
+                        refreshRadialTiles()
+                    }
+                }
+            }
+            .setNegativeButton("Back") { _, _ -> showCategoryPicker(direction) }
+            .show()
+    }
+
+    private fun showSystemActionPicker(direction: CardinalDirection) {
         val options = listOf(
             RadialActionType.QUICK_SETTINGS,
             RadialActionType.NOTIFICATIONS,
@@ -365,23 +435,119 @@ class MainActivity : AppCompatActivity() {
             RadialActionType.BACK,
             RadialActionType.HOME,
             RadialActionType.MEDIA_PLAY_PAUSE,
-            RadialActionType.MUTE_TOGGLE,
-            RadialActionType.LAUNCH_APP
+            RadialActionType.MUTE_TOGGLE
         )
-        val labels = options.map {
-            if (it == RadialActionType.LAUNCH_APP) "Launch an App..." else it.defaultLabel
-        }.toTypedArray()
+        val labels = options.map { it.defaultLabel }.toTypedArray()
 
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("${direction.label} Direction Action")
+            .setTitle("${direction.label}: System Control")
             .setItems(labels) { _, which ->
-                val chosen = options[which]
-                if (chosen == RadialActionType.LAUNCH_APP) {
-                    showAppPicker(direction)
-                } else {
-                    WheelConfigStore.saveSlot(this, direction, chosen)
+                WheelConfigStore.saveSlot(this, direction, options[which])
+                refreshRadialTiles()
+            }
+            .setNegativeButton("Back") { _, _ -> showCategoryPicker(direction) }
+            .show()
+    }
+
+    private fun showCustomLabelDialog(direction: CardinalDirection) {
+        val d = resources.displayMetrics.density
+        val pad = (16f * d).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val queryInput = EditText(this).apply {
+            hint = "Button label/text to match (e.g. Lyrics, EQ)"
+        }
+        val titleInput = EditText(this).apply {
+            hint = "Wheel display name (optional)"
+        }
+        container.addView(queryInput)
+        container.addView(titleInput)
+
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Custom Button Match (${direction.label})")
+            .setView(container)
+            .setPositiveButton("Save") { _, _ ->
+                val query = queryInput.text?.toString()?.trim().orEmpty()
+                if (query.isNotEmpty()) {
+                    val customName = titleInput.text?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: query
+                    WheelConfigStore.saveSlot(
+                        context = this,
+                        direction = direction,
+                        actionType = RadialActionType.MUSIC_CUSTOM_LABEL,
+                        customLabel = customName,
+                        matchQuery = query
+                    )
                     refreshRadialTiles()
                 }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showTapCaptureDialog(direction: CardinalDirection) {
+        val items = arrayOf(
+            "Floating Tap Capture (Tap Over Player)",
+            "Enter X% / Y% Coordinates Manually"
+        )
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Screen Tap Spot (${direction.label})")
+            .setItems(items) { _, idx ->
+                if (idx == 0) {
+                    val started = WheelRemapService.requestTapCapture(direction) { _, _ ->
+                        runOnUiThread { refreshRadialTiles() }
+                    }
+                    if (started) {
+                        moveTaskToBack(true)
+                    } else {
+                        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                            .setTitle("Accessibility Service Required")
+                            .setMessage("Enable F20 iPod Wheel in Accessibility Settings first to capture a screen tap over other apps.")
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
+                } else {
+                    showManualCoordinatesDialog(direction)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showManualCoordinatesDialog(direction: CardinalDirection) {
+        val d = resources.displayMetrics.density
+        val pad = (16f * d).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val xInput = EditText(this).apply {
+            hint = "Horizontal X% (0 - 100)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val yInput = EditText(this).apply {
+            hint = "Vertical Y% (0 - 100)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        container.addView(xInput)
+        container.addView(yInput)
+
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Tap Coordinates (${direction.label})")
+            .setView(container)
+            .setPositiveButton("Save") { _, _ ->
+                val xPct = xInput.text?.toString()?.toIntOrNull()?.coerceIn(2, 98) ?: 50
+                val yPct = yInput.text?.toString()?.toIntOrNull()?.coerceIn(2, 98) ?: 50
+                WheelConfigStore.saveSlot(
+                    context = this,
+                    direction = direction,
+                    actionType = RadialActionType.SCREEN_TAP_MACRO,
+                    customLabel = "Tap ($xPct%,$yPct%)",
+                    tapXRatio = xPct / 100f,
+                    tapYRatio = yPct / 100f
+                )
+                refreshRadialTiles()
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -424,7 +590,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 refreshRadialTiles()
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton("Back") { _, _ -> showCategoryPicker(direction) }
             .show()
     }
 
@@ -452,6 +618,14 @@ class MainActivity : AppCompatActivity() {
         }
         batteryButton.isEnabled = !ignoringBattery
         batteryButton.alpha = if (ignoringBattery) 0.65f else 1f
+
+        val notifGranted = MediaSessionBridgeService.isNotificationAccessEnabled(this)
+        notifAccessButton.text = if (notifGranted) {
+            "3. Notification Access: GRANTED (Seek & BG)"
+        } else {
+            "3. Optional: Notification Access (Seek & BG)"
+        }
+        notifAccessButton.alpha = if (notifGranted) 0.78f else 1f
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

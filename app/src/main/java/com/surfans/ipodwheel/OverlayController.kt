@@ -3,6 +3,7 @@ package com.surfans.ipodwheel
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -12,10 +13,12 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
+import android.widget.LinearLayout
 import android.widget.TextView
 
 class OverlayController(private val context: Context) {
@@ -26,9 +29,15 @@ class OverlayController(private val context: Context) {
     private var highlightView: FocusHighlightView? = null
     private var bannerView: TextView? = null
     private var radialWheelView: RadialWheelView? = null
+    private var tapCaptureBar: View? = null
+    private var tapCaptureScrim: View? = null
 
     @Volatile
     var isRadialWheelShowing: Boolean = false
+        private set
+
+    @Volatile
+    var isTapCaptureActive: Boolean = false
         private set
 
     private val hideHighlightRunnable = Runnable { clearFocusHighlight() }
@@ -231,11 +240,186 @@ class OverlayController(private val context: Context) {
         }
     }
 
+    fun startTapCapture(
+        direction: CardinalDirection,
+        onCaptured: (Float, Float) -> Unit,
+        onCancelled: () -> Unit
+    ) {
+        isTapCaptureActive = true
+        handler.post {
+            try {
+                val wm = windowManager ?: return@post
+                removeTapCaptureViewsImmediate()
+
+                val palette = WheelConfigStore.resolvePalette(context)
+                val d = context.resources.displayMetrics.density
+
+                val barBg = GradientDrawable().apply {
+                    cornerRadius = 22f * d
+                    setColor(WheelConfigStore.withAlpha(palette.surfaceDeep, 244))
+                    setStroke((1.5f * d).toInt().coerceAtLeast(1), palette.accent)
+                }
+
+                val bar = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = barBg
+                    setPadding((14f * d).toInt(), (8f * d).toInt(), (10f * d).toInt(), (8f * d).toInt())
+                }
+
+                val armBg = GradientDrawable().apply {
+                    cornerRadius = 16f * d
+                    setColor(palette.accent)
+                }
+                val armBtn = TextView(context).apply {
+                    text = "Arm Tap (${direction.label})"
+                    textSize = 12.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#081318"))
+                    background = armBg
+                    setPadding((12f * d).toInt(), (7f * d).toInt(), (12f * d).toInt(), (7f * d).toInt())
+                    setOnClickListener {
+                        showTapCaptureScrim(direction, onCaptured, onCancelled)
+                    }
+                }
+
+                val cancelBtn = TextView(context).apply {
+                    text = "Cancel"
+                    textSize = 12.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(palette.textSecondary)
+                    setPadding((12f * d).toInt(), (7f * d).toInt(), (8f * d).toInt(), (7f * d).toInt())
+                    setOnClickListener {
+                        cancelTapCapture()
+                        onCancelled()
+                    }
+                }
+
+                bar.addView(armBtn)
+                bar.addView(cancelBtn)
+
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    y = (28f * d).toInt()
+                }
+
+                wm.addView(bar, params)
+                tapCaptureBar = bar
+            } catch (_: Throwable) {
+                isTapCaptureActive = false
+            }
+        }
+    }
+
+    private fun showTapCaptureScrim(
+        direction: CardinalDirection,
+        onCaptured: (Float, Float) -> Unit,
+        onCancelled: () -> Unit
+    ) {
+        try {
+            val wm = windowManager ?: return
+            removeTapCaptureViewsImmediate()
+
+            val palette = WheelConfigStore.resolvePalette(context)
+            val d = context.resources.displayMetrics.density
+
+            val scrim = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setBackgroundColor(Color.argb(120, 6, 12, 18))
+            }
+
+            val promptBg = GradientDrawable().apply {
+                cornerRadius = 18f * d
+                setColor(WheelConfigStore.withAlpha(palette.surfaceCard, 240))
+                setStroke((1.5f * d).toInt().coerceAtLeast(1), palette.accent)
+            }
+            val prompt = TextView(context).apply {
+                text = "Tap the exact button for ${direction.label}"
+                textSize = 13.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(palette.textPrimary)
+                background = promptBg
+                setPadding((18f * d).toInt(), (10f * d).toInt(), (18f * d).toInt(), (10f * d).toInt())
+            }
+            scrim.addView(prompt)
+
+            scrim.setOnTouchListener { _, event ->
+                if (event.action == MotionEvent.ACTION_UP) {
+                    val dm = context.resources.displayMetrics
+                    val w = dm.widthPixels.toFloat().coerceAtLeast(1f)
+                    val h = dm.heightPixels.toFloat().coerceAtLeast(1f)
+                    val xRatio = (event.rawX / w).coerceIn(0.02f, 0.98f)
+                    val yRatio = (event.rawY / h).coerceIn(0.02f, 0.98f)
+                    cancelTapCapture()
+                    onCaptured(xRatio, yRatio)
+                    val pctX = (xRatio * 100).toInt()
+                    val pctY = (yRatio * 100).toInt()
+                    showModeBanner("Saved ${direction.label} Tap ($pctX%, $pctY%)", highlightAccent = true)
+                    true
+                } else {
+                    true
+                }
+            }
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+
+            wm.addView(scrim, params)
+            tapCaptureScrim = scrim
+        } catch (_: Throwable) {
+            cancelTapCapture()
+            onCancelled()
+        }
+    }
+
+    fun cancelTapCapture() {
+        isTapCaptureActive = false
+        handler.post { removeTapCaptureViewsImmediate() }
+    }
+
     fun destroy() {
         clearFocusHighlight()
         hideBanner()
         isRadialWheelShowing = false
-        handler.post { removeRadialViewImmediate() }
+        isTapCaptureActive = false
+        handler.post {
+            removeRadialViewImmediate()
+            removeTapCaptureViewsImmediate()
+        }
+    }
+
+    private fun removeTapCaptureViewsImmediate() {
+        try {
+            tapCaptureBar?.let { windowManager?.removeViewImmediate(it) }
+        } catch (_: Throwable) {
+        } finally {
+            tapCaptureBar = null
+        }
+        try {
+            tapCaptureScrim?.let { windowManager?.removeViewImmediate(it) }
+        } catch (_: Throwable) {
+        } finally {
+            tapCaptureScrim = null
+        }
     }
 
     private fun removeRadialViewImmediate() {

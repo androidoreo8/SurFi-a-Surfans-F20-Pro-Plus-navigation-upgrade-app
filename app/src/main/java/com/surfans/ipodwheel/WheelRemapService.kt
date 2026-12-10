@@ -44,11 +44,23 @@ class WheelRemapService : AccessibilityService() {
         var isServiceRunning: Boolean = false
             private set
 
+        @Volatile
+        private var activeInstance: WheelRemapService? = null
+
         private val mainHandler = Handler(Looper.getMainLooper())
         private val logLock = Any()
         private val recentLogs = ArrayDeque<String>(50)
         private val logListeners = CopyOnWriteArrayList<(List<String>) -> Unit>()
         private val stateListeners = CopyOnWriteArrayList<() -> Unit>()
+
+        fun requestTapCapture(
+            direction: CardinalDirection,
+            onCaptured: (Float, Float) -> Unit
+        ): Boolean {
+            val svc = activeInstance ?: return false
+            svc.startTapCaptureInternal(direction, onCaptured)
+            return true
+        }
 
         fun getRecentLogs(): List<String> = synchronized(logLock) { recentLogs.toList() }
 
@@ -118,6 +130,8 @@ class WheelRemapService : AccessibilityService() {
     private var lastFocusedWindowId: Int = -1
 
     private val longPressThresholdMs = 450L
+    private val seekHoldDelayMs = 420L
+    private val seekRepeatMs = 320L
 
     private var centerLongPressHandled = false
     private var playPauseLongPressHandled = false
@@ -126,6 +140,32 @@ class WheelRemapService : AccessibilityService() {
 
     private var isRadialWheelOpen = false
     private var radialSelectedIndex = 0
+
+    private val mediaSeekForwardRunnable = object : Runnable {
+        override fun run() {
+            try {
+                if (isNavigationMode || isRadialWheelOpen) return
+                forwardLongPressHandled = true
+                performSeekStep(forward = true)
+                vibratePulse(18L)
+                handler.postDelayed(this, seekRepeatMs)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private val mediaSeekBackwardRunnable = object : Runnable {
+        override fun run() {
+            try {
+                if (isNavigationMode || isRadialWheelOpen) return
+                reverseLongPressHandled = true
+                performSeekStep(forward = false)
+                vibratePulse(18L)
+                handler.postDelayed(this, seekRepeatMs)
+            } catch (_: Throwable) {
+            }
+        }
+    }
 
     private val centerOpenRadialRunnable = Runnable {
         try {
@@ -223,6 +263,7 @@ class WheelRemapService : AccessibilityService() {
                     Intent.ACTION_SCREEN_OFF -> {
                         lastFocusedBounds = null
                         overlayController?.clearFocusHighlight()
+                        stopSeekTimers()
                         if (isRadialWheelOpen) {
                             closeRadialWheel(cancelled = true)
                         }
@@ -237,6 +278,7 @@ class WheelRemapService : AccessibilityService() {
         super.onServiceConnected()
         try {
             isServiceRunning = true
+            activeInstance = this
             WheelConfigStore.load(this)
             audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             overlayController = OverlayController(this)
@@ -267,6 +309,7 @@ class WheelRemapService : AccessibilityService() {
 
     override fun onDestroy() {
         isServiceRunning = false
+        if (activeInstance === this) activeInstance = null
         isRadialWheelOpen = false
         handler.removeCallbacksAndMessages(null)
         try {
@@ -283,6 +326,7 @@ class WheelRemapService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         isServiceRunning = false
+        if (activeInstance === this) activeInstance = null
         isRadialWheelOpen = false
         try {
             overlayController?.destroy()
@@ -405,8 +449,53 @@ class WheelRemapService : AccessibilityService() {
             }
         }
 
-        // 4. Volume / Media Mode: pass wheel & track buttons straight through
+        // 4. Volume / Media Mode:
+        //    - Forward: Short = Next Track | Long = Seek Forward
+        //    - Reverse: Short = Prev Track | Long = Seek Backward
+        //    - Wheel: Hardware volume passthrough
         if (!isNavigationMode) {
+            if (isForwardKey(keyCode)) {
+                if (action == KeyEvent.ACTION_DOWN) {
+                    if (event.repeatCount == 0) {
+                        forwardLongPressHandled = false
+                        handler.removeCallbacks(mediaSeekForwardRunnable)
+                        handler.postDelayed(mediaSeekForwardRunnable, seekHoldDelayMs)
+                    }
+                    return true
+                } else if (action == KeyEvent.ACTION_UP) {
+                    handler.removeCallbacks(mediaSeekForwardRunnable)
+                    if (!forwardLongPressHandled) {
+                        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                        logKey("UP $keyName (code=$keyCode) -> MEDIA NEXT")
+                    } else {
+                        logKey("UP $keyName -> SEEK FORWARD END")
+                    }
+                    return true
+                }
+                return true
+            }
+
+            if (isReverseKey(keyCode)) {
+                if (action == KeyEvent.ACTION_DOWN) {
+                    if (event.repeatCount == 0) {
+                        reverseLongPressHandled = false
+                        handler.removeCallbacks(mediaSeekBackwardRunnable)
+                        handler.postDelayed(mediaSeekBackwardRunnable, seekHoldDelayMs)
+                    }
+                    return true
+                } else if (action == KeyEvent.ACTION_UP) {
+                    handler.removeCallbacks(mediaSeekBackwardRunnable)
+                    if (!reverseLongPressHandled) {
+                        dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                        logKey("UP $keyName (code=$keyCode) -> MEDIA PREV")
+                    } else {
+                        logKey("UP $keyName -> SEEK BACKWARD END")
+                    }
+                    return true
+                }
+                return true
+            }
+
             if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 logKey("DOWN $keyName (code=$keyCode, scan=$scanCode) -> [VOLUME MODE PASSTHROUGH]")
             }
@@ -571,7 +660,113 @@ class WheelRemapService : AccessibilityService() {
                 } catch (_: Throwable) {
                 }
             }
+            RadialActionType.MUSIC_SHUFFLE,
+            RadialActionType.MUSIC_REPEAT,
+            RadialActionType.MUSIC_LIKE,
+            RadialActionType.MUSIC_ADD_PLAYLIST,
+            RadialActionType.MUSIC_LIBRARY,
+            RadialActionType.MUSIC_QUEUE,
+            RadialActionType.MUSIC_SEARCH,
+            RadialActionType.MUSIC_CUSTOM_LABEL -> {
+                handler.postDelayed({
+                    try {
+                        executeMusicSlot(slot)
+                    } catch (_: Throwable) {
+                    }
+                }, 145L)
+            }
+            RadialActionType.SCREEN_TAP_MACRO -> {
+                if (slot.tapXRatio >= 0f && slot.tapYRatio >= 0f) {
+                    handler.postDelayed({
+                        try {
+                            val dm = resources.displayMetrics
+                            val x = slot.tapXRatio.coerceIn(0.02f, 0.98f) * dm.widthPixels
+                            val y = slot.tapYRatio.coerceIn(0.02f, 0.98f) * dm.heightPixels
+                            dispatchTapAt(x, y)
+                        } catch (_: Throwable) {
+                        }
+                    }, 145L)
+                }
+            }
         }
+    }
+
+    private fun executeMusicSlot(slot: RadialSlotConfig) {
+        val clickedOnScreen = MusicActionResolver.tryClickOnScreen(
+            root = rootInActiveWindow,
+            actionType = slot.actionType,
+            customQuery = slot.matchQuery,
+            dispatchTap = { x, y -> dispatchTapAt(x, y) }
+        )
+        if (clickedOnScreen) {
+            overlayController?.showModeBanner(slot.displayLabel, highlightAccent = true)
+            logKey("MUSIC SCREEN -> ${slot.displayLabel}")
+            return
+        }
+
+        val triggeredBg = MediaSessionBridgeService.triggerBackgroundAction(
+            context = this,
+            actionType = slot.actionType,
+            customQuery = slot.matchQuery
+        )
+        if (triggeredBg) {
+            overlayController?.showModeBanner("${slot.displayLabel} (Now Playing)", highlightAccent = true)
+            logKey("MUSIC BG -> ${slot.displayLabel}")
+            return
+        }
+
+        val hint = if (MediaSessionBridgeService.isNotificationAccessEnabled(this)) {
+            "Open player for ${slot.displayLabel}"
+        } else {
+            "Open player (or enable Notif. Access)"
+        }
+        overlayController?.showModeBanner(hint, highlightAccent = false)
+        logKey("MUSIC MISS -> ${slot.displayLabel}")
+    }
+
+    private fun performSeekStep(forward: Boolean) {
+        val deltaMs = if (forward) 5000L else -5000L
+        if (MediaSessionBridgeService.seekByDelta(this, deltaMs)) {
+            logKey("SEEK ${if (forward) "+5s" else "-5s"} (MediaSession)")
+            return
+        }
+        val key = if (forward) KeyEvent.KEYCODE_MEDIA_FAST_FORWARD else KeyEvent.KEYCODE_MEDIA_REWIND
+        dispatchMediaKey(key)
+        logKey("SEEK ${if (forward) "FFWD" else "REW"} (MediaKey)")
+    }
+
+    private fun stopSeekTimers() {
+        handler.removeCallbacks(mediaSeekForwardRunnable)
+        handler.removeCallbacks(mediaSeekBackwardRunnable)
+    }
+
+    private fun startTapCaptureInternal(
+        direction: CardinalDirection,
+        onCaptured: (Float, Float) -> Unit
+    ) {
+        overlayController?.startTapCapture(
+            direction = direction,
+            onCaptured = { xRatio, yRatio ->
+                WheelConfigStore.saveSlot(
+                    context = this,
+                    direction = direction,
+                    actionType = RadialActionType.SCREEN_TAP_MACRO,
+                    customLabel = "Tap (${(xRatio * 100).toInt()}%,${(yRatio * 100).toInt()}%)",
+                    tapXRatio = xRatio,
+                    tapYRatio = yRatio
+                )
+                onCaptured(xRatio, yRatio)
+            },
+            onCancelled = {}
+        )
+    }
+
+    private fun dispatchTapAt(x: Float, y: Float) {
+        val path = Path().apply { moveTo(x, y) }
+        val tap = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 45L))
+            .build()
+        dispatchGesture(tap, null, null)
     }
 
     private fun performDirectionalSwipe(isClockwise: Boolean) {
