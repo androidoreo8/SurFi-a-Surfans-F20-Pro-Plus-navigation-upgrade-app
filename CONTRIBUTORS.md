@@ -7,7 +7,7 @@ Thank you for helping improve **SurFí** — the persistent hardware wheel and r
 Community contributors who submit merged pull requests can add their name or handle below (alphabetical order):
 
 <!-- Format: - **Display Name / @handle** — Area of contribution -->
-
+Gemini 4 Hydrogen / N/A — Complete Version 1.0.0
 *(Open for first community contributions.)*
 
 ## Areas Where Contributions Are Welcome
