@@ -26,8 +26,13 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug
 
+      - name: Prepare Release-Named APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/SurFi.apk
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: F20-iPod-Wheel-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: SurFi
+          path: dist/SurFi.apk

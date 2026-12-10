@@ -31,6 +31,7 @@ class OverlayController(private val context: Context) {
     private var radialWheelView: RadialWheelView? = null
     private var tapCaptureBar: View? = null
     private var tapCaptureScrim: View? = null
+    private var keepAwakeView: View? = null
 
     @Volatile
     var isRadialWheelShowing: Boolean = false
@@ -38,6 +39,10 @@ class OverlayController(private val context: Context) {
 
     @Volatile
     var isTapCaptureActive: Boolean = false
+        private set
+
+    @Volatile
+    var isKeepScreenOnActive: Boolean = false
         private set
 
     private val hideHighlightRunnable = Runnable { clearFocusHighlight() }
@@ -157,7 +162,11 @@ class OverlayController(private val context: Context) {
         }
     }
 
-    fun showRadialWheel(slots: List<RadialSlotConfig>, initialIndex: Int) {
+    fun showRadialWheel(
+        slots: List<RadialSlotConfig>,
+        initialIndex: Int,
+        nowPlaying: Pair<String, Boolean>? = null
+    ) {
         isRadialWheelShowing = true
         handler.post {
             try {
@@ -166,7 +175,7 @@ class OverlayController(private val context: Context) {
 
                 val palette = WheelConfigStore.resolvePalette(context)
                 val view = RadialWheelView(context, palette).apply {
-                    setData(palette, slots, initialIndex)
+                    setData(palette, slots, initialIndex, nowPlaying)
                     alpha = 0f
                     scaleX = 0.86f
                     scaleY = 0.86f
@@ -396,14 +405,57 @@ class OverlayController(private val context: Context) {
         handler.post { removeTapCaptureViewsImmediate() }
     }
 
+    fun toggleKeepScreenOn(): Boolean {
+        val next = !isKeepScreenOnActive
+        isKeepScreenOnActive = next
+        handler.post {
+            try {
+                val wm = windowManager ?: return@post
+                keepAwakeView?.let {
+                    try {
+                        wm.removeViewImmediate(it)
+                    } catch (_: Throwable) {
+                    }
+                    keepAwakeView = null
+                }
+                if (next) {
+                    val v = View(context)
+                    val params = WindowManager.LayoutParams(
+                        1,
+                        1,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                        PixelFormat.TRANSLUCENT
+                    ).apply {
+                        gravity = Gravity.TOP or Gravity.START
+                    }
+                    wm.addView(v, params)
+                    keepAwakeView = v
+                }
+            } catch (_: Throwable) {
+                isKeepScreenOnActive = false
+            }
+        }
+        return next
+    }
+
     fun destroy() {
         clearFocusHighlight()
         hideBanner()
         isRadialWheelShowing = false
         isTapCaptureActive = false
+        isKeepScreenOnActive = false
         handler.post {
             removeRadialViewImmediate()
             removeTapCaptureViewsImmediate()
+            try {
+                keepAwakeView?.let { windowManager?.removeViewImmediate(it) }
+            } catch (_: Throwable) {
+            } finally {
+                keepAwakeView = null
+            }
         }
     }
 

@@ -47,6 +47,22 @@ class MediaSessionBridgeService : NotificationListenerService() {
             }
         }
 
+        fun getNowPlayingSummary(context: Context): Pair<String, Boolean>? {
+            val controller = getActiveMediaController(context) ?: return null
+            return try {
+                val md = controller.metadata
+                val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
+                val artist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim().orEmpty()
+                if (title.isEmpty()) return null
+                val summary = if (artist.isNotEmpty()) "$title • $artist" else title
+                val st = controller.playbackState?.state
+                val playing = st == PlaybackState.STATE_PLAYING || st == PlaybackState.STATE_BUFFERING
+                summary to playing
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
         fun seekByDelta(context: Context, deltaMs: Long): Boolean {
             val controller = getActiveMediaController(context) ?: return false
             return try {
