@@ -139,6 +139,7 @@ class WheelRemapService : AccessibilityService() {
     private var workerHandler: Handler? = null
 
     private var overlayController: OverlayController? = null
+    private var wheelGrabber: WheelGrabber? = null
     private var audioManager: AudioManager? = null
     private var powerManager: PowerManager? = null
     private var windowManager: WindowManager? = null
@@ -490,12 +491,20 @@ class WheelRemapService : AccessibilityService() {
 
             postWorker { snapshotNavVolumes() }
             notifyStateAndForeground()
+
+            wheelGrabber?.stop()
+            wheelGrabber = WheelGrabber(this, ::onGrabbedWheelTick) { message ->
+                overlayController?.showModeBanner(message, highlightAccent = true)
+                logKey(message)
+            }.also { it.start() }
         } catch (_: Throwable) {
         }
     }
 
     override fun onDestroy() {
         isServiceRunning = false
+        wheelGrabber?.stop()
+        wheelGrabber = null
         if (activeInstance === this) activeInstance = null
         isRadialWheelOpen = false
         handler.removeCallbacksAndMessages(null)
@@ -522,6 +531,8 @@ class WheelRemapService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         isServiceRunning = false
+        wheelGrabber?.stop()
+        wheelGrabber = null
         if (activeInstance === this) activeInstance = null
         isRadialWheelOpen = false
         handler.removeCallbacksAndMessages(null)
@@ -532,6 +543,20 @@ class WheelRemapService : AccessibilityService() {
         }
         SurfiTileService.requestRefresh(this)
         return super.onUnbind(intent)
+    }
+
+    // A tick read straight from the wheel. Run it through the normal key logic;
+    // if that logic would have let Android handle it, change the volume ourselves.
+    private fun onGrabbedWheelTick(clockwise: Boolean) {
+        val code = if (clockwise) KeyEvent.KEYCODE_VOLUME_UP else KeyEvent.KEYCODE_VOLUME_DOWN
+        if (!handleKeyEventFast(KeyEvent(KeyEvent.ACTION_DOWN, code))) {
+            expectedMusicVolume = -1
+            audioManager?.adjustSuggestedStreamVolume(
+                if (clockwise) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
+                AudioManager.USE_DEFAULT_STREAM_TYPE,
+                AudioManager.FLAG_SHOW_UI
+            )
+        }
     }
 
     // Must remain lock-free and O(1) on MainLooper so AccessibilityInputFilter never times out!
