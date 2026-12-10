@@ -1,5 +1,9 @@
 # Surfans F20 Pro+ iPod Wheel Remapper
 
+![AI-Generated](https://img.shields.io/badge/Code-100%25%20AI--Generated-6366F1?style=flat-square)
+
+> **AI Disclosure:** This project's code and documentation were generated entirely by AI.
+
 A lightweight, persistent Android 12 Accessibility Service designed specifically for the **Surfans F20 Pro+** DAP. It remaps the physical ALPS volume wheel and media buttons into an iPod-style navigation control scheme—with zero root required.
 
 ## Control Scheme
