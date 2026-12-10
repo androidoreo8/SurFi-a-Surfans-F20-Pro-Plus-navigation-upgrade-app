@@ -329,7 +329,8 @@ class WheelRemapService : AccessibilityService() {
     }
 
     private fun isCenterSelectKey(keyCode: Int): Boolean {
-        return keyCode == KeyEvent.KEYCODE_ENTER ||
+        return keyCode == KeyEvent.KEYCODE_CAMERA ||
+            keyCode == KeyEvent.KEYCODE_ENTER ||
             keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
             keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
             keyCode == KeyEvent.KEYCODE_BUTTON_SELECT ||

@@ -205,6 +205,9 @@ class MainActivity : AppCompatActivity() {
             if (localFallbackLogs.size > 40) localFallbackLogs.removeLast()
             logText.text = localFallbackLogs.joinToString("\n")
             updateStatus()
+            if (event.keyCode == KeyEvent.KEYCODE_CAMERA) {
+                return true
+            }
         }
         return super.dispatchKeyEvent(event)
     }
