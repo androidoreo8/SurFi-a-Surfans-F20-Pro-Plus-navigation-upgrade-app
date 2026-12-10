@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.view.KeyEvent
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -23,15 +24,34 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
     private lateinit var modeText: TextView
+    private lateinit var batteryButton: Button
+    private lateinit var invertWheelCheckbox: CheckBox
     private lateinit var logText: TextView
-    private val keyLogs = ArrayDeque<String>()
+
+    private val localFallbackLogs = ArrayDeque<String>()
+
+    private val serviceLogListener: (List<String>) -> Unit = { logs ->
+        if (logs.isNotEmpty()) {
+            logText.text = logs.joinToString("\n")
+        }
+    }
+
+    private val serviceModeListener: (Boolean) -> Unit = {
+        updateStatus()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WheelRemapService.loadPrefs(this)
+
+        val pageScrollView = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.parseColor("#121212"))
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(36, 36, 36, 36)
+            setPadding(28, 28, 28, 28)
             setBackgroundColor(Color.parseColor("#121212"))
         }
 
@@ -52,7 +72,7 @@ class MainActivity : AppCompatActivity() {
         modeText = TextView(this).apply {
             textSize = 14f
             setTextColor(Color.parseColor("#00E5FF"))
-            setPadding(0, 0, 0, 20)
+            setPadding(0, 0, 0, 16)
         }
         root.addView(modeText)
 
@@ -64,7 +84,7 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(btnAccessibility)
 
-        val btnBattery = Button(this).apply {
+        batteryButton = Button(this).apply {
             text = "2. Disable Battery Optimization"
             setOnClickListener {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -76,42 +96,70 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        root.addView(btnBattery)
+        root.addView(batteryButton)
+
+        invertWheelCheckbox = CheckBox(this).apply {
+            text = "Invert Wheel Scroll Direction"
+            setTextColor(Color.WHITE)
+            isChecked = WheelRemapService.invertWheelDirection
+            setPadding(8, 12, 8, 8)
+            setOnCheckedChangeListener { _, isChecked ->
+                WheelRemapService.setInvertWheel(this@MainActivity, isChecked)
+            }
+        }
+        root.addView(invertWheelCheckbox)
 
         val instructions = TextView(this).apply {
             text = "\nCONTROLS:\n" +
-                "• Long-Press Center Button: Toggle Navigation <-> Volume Mode\n" +
+                "• Long-Press Center Button: Toggle iPod Nav <-> Volume/Media Mode\n" +
                 "• [Nav Mode] Wheel: Move Highlight / Scroll (1 click = 1 step)\n" +
                 "• [Nav Mode] Center Short-Press: Select / OK\n" +
-                "• [Nav Mode] Reverse: Back / Menu | Forward: Home\n" +
+                "• [Nav Mode] Play/Pause Button: Home\n" +
+                "• [Nav Mode] Forward Button: Recent Apps\n" +
+                "• [Nav Mode] Reverse Button: Back\n" +
                 "• [Volume Mode] Wheel & Buttons: Standard Volume & Media\n\n" +
                 "LIVE HARDWARE KEYCODE LOGGER (Press any button/wheel):"
             textSize = 13f
             setTextColor(Color.LTGRAY)
-            setPadding(0, 16, 0, 12)
+            setPadding(0, 8, 0, 12)
         }
         root.addView(instructions)
 
-        val scrollView = ScrollView(this).apply {
+        val minLogHeightPx = (180 * resources.displayMetrics.density).toInt()
+        val logContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#1E1E1E"))
             setPadding(20, 20, 20, 20)
+            minimumHeight = minLogHeightPx
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
+                LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
 
         logText = TextView(this).apply {
             text = "Waiting for physical key press..."
-            textSize = 13f
+            textSize = 12f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#A5D6A7"))
         }
-        scrollView.addView(logText)
-        root.addView(scrollView)
+        logContainer.addView(logText)
+        root.addView(logContainer)
 
-        setContentView(root)
+        pageScrollView.addView(root)
+        setContentView(pageScrollView)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        WheelRemapService.addLogListener(serviceLogListener)
+        WheelRemapService.addModeListener(serviceModeListener)
+    }
+
+    override fun onStop() {
+        WheelRemapService.removeLogListener(serviceLogListener)
+        WheelRemapService.removeModeListener(serviceModeListener)
+        super.onStop()
     }
 
     override fun onResume() {
@@ -121,30 +169,43 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateStatus() {
         val enabled = isAccessibilityEnabled()
-        statusText.text = if (enabled) {
-            "Service Status: ACTIVE (Persistent)"
-        } else {
-            "Service Status: DISABLED — Tap Button 1 below to enable"
+        val running = WheelRemapService.isServiceRunning
+        statusText.text = when {
+            enabled && running -> "Service Status: ACTIVE (Persistent)"
+            enabled -> "Service Status: ENABLED (Reconnecting...)"
+            else -> "Service Status: DISABLED — Tap Button 1 below to enable"
         }
-        statusText.setTextColor(if (enabled) Color.parseColor("#69F0AE") else Color.parseColor("#FF5252"))
+        statusText.setTextColor(
+            if (enabled && running) Color.parseColor("#69F0AE") else Color.parseColor("#FF5252")
+        )
         modeText.text = "Current Wheel Mode: ${if (WheelRemapService.isNavigationMode) "iPod NAVIGATION" else "VOLUME / MEDIA"}"
+
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val ignoringBattery = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        batteryButton.text = if (ignoringBattery) {
+            "2. Battery Optimization: EXEMPT (Protected)"
+        } else {
+            "2. Disable Battery Optimization"
+        }
+        batteryButton.isEnabled = !ignoringBattery
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val actionStr = when (event.action) {
-            KeyEvent.ACTION_DOWN -> "DOWN"
-            KeyEvent.ACTION_UP -> "UP"
-            else -> event.action.toString()
+        if (!WheelRemapService.isServiceRunning) {
+            val actionStr = when (event.action) {
+                KeyEvent.ACTION_DOWN -> "DOWN"
+                KeyEvent.ACTION_UP -> "UP"
+                else -> event.action.toString()
+            }
+            val keyName = KeyEvent.keyCodeToString(event.keyCode)
+            val time = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+            val line = "[$time] $actionStr | $keyName (code=${event.keyCode}, scan=${event.scanCode}, rep=${event.repeatCount})"
+
+            localFallbackLogs.addFirst(line)
+            if (localFallbackLogs.size > 40) localFallbackLogs.removeLast()
+            logText.text = localFallbackLogs.joinToString("\n")
+            updateStatus()
         }
-        val keyName = KeyEvent.keyCodeToString(event.keyCode)
-        val time = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
-        val line = "[$time] $actionStr | $keyName (code=${event.keyCode}, rep=${event.repeatCount})"
-
-        keyLogs.addFirst(line)
-        if (keyLogs.size > 40) keyLogs.removeLast()
-        logText.text = keyLogs.joinToString("\n")
-        updateStatus()
-
         return super.dispatchKeyEvent(event)
     }
 
