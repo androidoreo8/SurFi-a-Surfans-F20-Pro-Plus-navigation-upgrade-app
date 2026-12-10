@@ -448,6 +448,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        SetupGuide.show(this)
         WheelConfigStore.load(this)
         applyRecentsAndTaskAppearance()
         refreshWheelPreview()

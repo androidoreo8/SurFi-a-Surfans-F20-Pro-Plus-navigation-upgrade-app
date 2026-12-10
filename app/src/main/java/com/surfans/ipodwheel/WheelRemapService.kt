@@ -496,7 +496,9 @@ class WheelRemapService : AccessibilityService() {
             wheelGrabber = WheelGrabber(this, ::onGrabbedWheelTick) { message ->
                 overlayController?.showModeBanner(message, highlightAccent = true)
                 logKey(message)
+                setKeyFiltering(message == "Wheel grabbed")
             }.also { it.start() }
+            setKeyFiltering(false) // stays off until the wheel is grabbed
         } catch (_: Throwable) {
         }
     }
@@ -543,6 +545,14 @@ class WheelRemapService : AccessibilityService() {
         }
         SurfiTileService.requestRefresh(this)
         return super.onUnbind(intent)
+    }
+
+    // Filtering keys without the grab is what can crash Android 12, so only do it with the grab.
+    private fun setKeyFiltering(enabled: Boolean) {
+        val flag = AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        serviceInfo = serviceInfo?.apply {
+            flags = if (enabled) flags or flag else flags and flag.inv()
+        }
     }
 
     // A tick read straight from the wheel. Run it through the normal key logic;
