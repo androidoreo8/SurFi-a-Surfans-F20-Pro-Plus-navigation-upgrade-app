@@ -112,19 +112,16 @@ data class AppProfileInfo(
     val preferredWheelMode: WheelMode? = null
 )
 
-data class MaterialYouPalette(
-    val accent: Int,
-    val accentSoft: Int,
-    val accentGlow: Int,
-    val surfaceDeep: Int,
-    val surfaceCard: Int,
-    val surfaceElevated: Int,
-    val textPrimary: Int,
-    val textSecondary: Int
-)
-
 object WheelConfigStore {
     const val GLOBAL_PROFILE_ID = "global"
+
+    const val DEFAULT_SWIPE_SENSITIVITY = 55
+    const val DEFAULT_WHEEL_DEBOUNCE_MS = 42
+    const val DEFAULT_LONG_PRESS_MS = 450
+    const val DEFAULT_HAPTIC_STRENGTH = 75
+    const val DEFAULT_INVERT_WHEEL = false
+    const val DEFAULT_SCREEN_OFF_PASSTHROUGH = true
+    const val DEFAULT_AUTO_SWITCH_APP = true
 
     private const val PREFS_NAME = "f20_wheel_prefs"
     private const val KEY_INVERT_WHEEL = "invert_wheel"
@@ -140,6 +137,7 @@ object WheelConfigStore {
     private const val KEY_HAPTIC_STRENGTH = "haptic_strength"
     private const val KEY_CENTER_VOL_ACTION = "center_vol_action"
     private const val KEY_AUTO_SWITCH_APP = "auto_switch_per_app"
+    private const val KEY_THEME_ID = "selected_theme_id"
     private const val KEY_APP_PROFILES = "app_profile_packages"
     private const val KEY_PROFILE_LABEL_PREFIX = "profile_label_"
     private const val KEY_PROFILE_WHEEL_MODE_PREFIX = "profile_wheel_mode_"
@@ -151,19 +149,20 @@ object WheelConfigStore {
     private const val KEY_SLOT_TAP_X_PREFIX = "radial_tapx_"
     private const val KEY_SLOT_TAP_Y_PREFIX = "radial_tapy_"
 
-    @Volatile var invertWheelDirection: Boolean = false; private set
+    @Volatile var invertWheelDirection: Boolean = DEFAULT_INVERT_WHEEL; private set
     @Volatile var persistedNavMode: Boolean = true; private set
     @Volatile var persistedScrollAxis: ScrollAxis = ScrollAxis.VERTICAL; private set
     @Volatile var persistedWheelMode: WheelMode = WheelMode.FOCUS; private set
     @Volatile var hideFromRecents: Boolean = true; private set
-    @Volatile var screenOffVolumePassthrough: Boolean = true; private set
+    @Volatile var screenOffVolumePassthrough: Boolean = DEFAULT_SCREEN_OFF_PASSTHROUGH; private set
     @Volatile var wheelSlotCount: Int = 4; private set
-    @Volatile var swipeSensitivity: Int = 55; private set
-    @Volatile var wheelDebounceMs: Int = 42; private set
-    @Volatile var longPressDelayMs: Int = 450; private set
-    @Volatile var hapticStrength: Int = 75; private set
+    @Volatile var swipeSensitivity: Int = DEFAULT_SWIPE_SENSITIVITY; private set
+    @Volatile var wheelDebounceMs: Int = DEFAULT_WHEEL_DEBOUNCE_MS; private set
+    @Volatile var longPressDelayMs: Int = DEFAULT_LONG_PRESS_MS; private set
+    @Volatile var hapticStrength: Int = DEFAULT_HAPTIC_STRENGTH; private set
     @Volatile var centerVolAction: CenterVolAction = CenterVolAction.SMART_FOCUS_OR_PLAY; private set
-    @Volatile var autoSwitchPerApp: Boolean = true; private set
+    @Volatile var autoSwitchPerApp: Boolean = DEFAULT_AUTO_SWITCH_APP; private set
+    @Volatile var selectedTheme: SurfiThemeId = SurfiThemeId.MATERIAL_YOU; private set
 
     private fun defaultActionFor(dir: CardinalDirection): RadialActionType = when (dir) {
         CardinalDirection.TOP -> RadialActionType.QUICK_SETTINGS
@@ -192,7 +191,8 @@ object WheelConfigStore {
         centerVolAction = CenterVolAction.fromName(
             prefs.getString(KEY_CENTER_VOL_ACTION, CenterVolAction.SMART_FOCUS_OR_PLAY.name)
         )
-        autoSwitchPerApp = prefs.getBoolean(KEY_AUTO_SWITCH_APP, true)
+        autoSwitchPerApp = prefs.getBoolean(KEY_AUTO_SWITCH_APP, DEFAULT_AUTO_SWITCH_APP)
+        selectedTheme = SurfiThemeId.fromId(prefs.getString(KEY_THEME_ID, SurfiThemeId.MATERIAL_YOU.id))
     }
 
     fun getSlots(context: Context, profileId: String = GLOBAL_PROFILE_ID): List<RadialSlotConfig> {
@@ -422,74 +422,40 @@ object WheelConfigStore {
             .apply()
     }
 
+    fun setSelectedTheme(context: Context, themeId: SurfiThemeId) {
+        selectedTheme = themeId
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_THEME_ID, themeId.id)
+            .apply()
+    }
+
+    fun resetWheelBehaviorDefaults(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_SWIPE_SENSITIVITY, DEFAULT_SWIPE_SENSITIVITY)
+            .putInt(KEY_WHEEL_DEBOUNCE_MS, DEFAULT_WHEEL_DEBOUNCE_MS)
+            .putInt(KEY_LONG_PRESS_MS, DEFAULT_LONG_PRESS_MS)
+            .putInt(KEY_HAPTIC_STRENGTH, DEFAULT_HAPTIC_STRENGTH)
+            .putBoolean(KEY_INVERT_WHEEL, DEFAULT_INVERT_WHEEL)
+            .putBoolean(KEY_SCREEN_OFF_PASSTHROUGH, DEFAULT_SCREEN_OFF_PASSTHROUGH)
+            .putBoolean(KEY_AUTO_SWITCH_APP, DEFAULT_AUTO_SWITCH_APP)
+            .putString(KEY_CENTER_VOL_ACTION, CenterVolAction.SMART_FOCUS_OR_PLAY.name)
+            .apply()
+        load(context)
+    }
+
+    fun isCompactDisplay(context: Context): Boolean {
+        val cfg = context.resources.configuration
+        val dm = context.resources.displayMetrics
+        return cfg.smallestScreenWidthDp <= 340 || dm.widthPixels <= 540
+    }
+
     fun resolvePalette(context: Context): MaterialYouPalette {
-        val defaultAccent = Color.parseColor("#38E8FF")
-        val defaultSurfaceDeep = Color.parseColor("#101418")
-        val defaultSurfaceCard = Color.parseColor("#1A2129")
-        val defaultSurfaceElevated = Color.parseColor("#25303B")
-        val defaultTextPrimary = Color.parseColor("#F1F5F9")
-        val defaultTextSecondary = Color.parseColor("#9FB0C0")
-
-        val accent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                context.getColor(android.R.color.system_accent1_200)
-            } catch (_: Throwable) {
-                defaultAccent
-            }
-        } else {
-            defaultAccent
-        }
-
-        val surfaceDeep = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                blendColor(context.getColor(android.R.color.system_neutral1_900), Color.BLACK, 0.35f)
-            } catch (_: Throwable) {
-                defaultSurfaceDeep
-            }
-        } else {
-            defaultSurfaceDeep
-        }
-
-        val surfaceCard = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                blendColor(context.getColor(android.R.color.system_neutral1_800), Color.BLACK, 0.2f)
-            } catch (_: Throwable) {
-                defaultSurfaceCard
-            }
-        } else {
-            defaultSurfaceCard
-        }
-
-        val surfaceElevated = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                context.getColor(android.R.color.system_neutral2_700)
-            } catch (_: Throwable) {
-                defaultSurfaceElevated
-            }
-        } else {
-            defaultSurfaceElevated
-        }
-
-        return MaterialYouPalette(
-            accent = accent,
-            accentSoft = withAlpha(accent, 42),
-            accentGlow = withAlpha(accent, 96),
-            surfaceDeep = surfaceDeep,
-            surfaceCard = surfaceCard,
-            surfaceElevated = surfaceElevated,
-            textPrimary = defaultTextPrimary,
-            textSecondary = defaultTextSecondary
-        )
+        load(context)
+        return ThemePresets.resolve(context, selectedTheme)
     }
 
     fun withAlpha(color: Int, alpha: Int): Int =
         Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
-
-    private fun blendColor(from: Int, to: Int, ratio: Float): Int {
-        val inv = 1f - ratio
-        val r = (Color.red(from) * inv + Color.red(to) * ratio).toInt()
-        val g = (Color.green(from) * inv + Color.green(to) * ratio).toInt()
-        val b = (Color.blue(from) * inv + Color.blue(to) * ratio).toInt()
-        return Color.rgb(r, g, b)
-    }
 }

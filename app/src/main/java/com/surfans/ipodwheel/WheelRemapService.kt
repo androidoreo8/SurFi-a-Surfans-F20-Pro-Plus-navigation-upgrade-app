@@ -1391,7 +1391,11 @@ class WheelRemapService : AccessibilityService() {
         try {
             val vibrator = getVibrator() ?: return
             if (!vibrator.hasVibrator()) return
-            val amplitude = ((strength * 255) / 100).coerceIn(20, 255)
+            val amplitude = if (vibrator.hasAmplitudeControl()) {
+                ((strength * 255) / 100).coerceIn(20, 255)
+            } else {
+                VibrationEffect.DEFAULT_AMPLITUDE
+            }
             val scaledDuration = ((baseDurationMs * (0.6f + 0.6f * (strength / 100f))).toLong()).coerceAtLeast(10L)
             vibrator.vibrate(VibrationEffect.createOneShot(scaledDuration, amplitude))
         } catch (_: Throwable) {
@@ -1404,7 +1408,11 @@ class WheelRemapService : AccessibilityService() {
         try {
             val vibrator = getVibrator() ?: return
             if (!vibrator.hasVibrator()) return
-            val amplitude = ((strength * 255) / 100).coerceIn(24, 255)
+            val amplitude = if (vibrator.hasAmplitudeControl()) {
+                ((strength * 255) / 100).coerceIn(24, 255)
+            } else {
+                VibrationEffect.DEFAULT_AMPLITUDE
+            }
             val timings = longArrayOf(0, 14, 42, 14)
             val amps = intArrayOf(0, amplitude, 0, amplitude)
             vibrator.vibrate(VibrationEffect.createWaveform(timings, amps, -1))

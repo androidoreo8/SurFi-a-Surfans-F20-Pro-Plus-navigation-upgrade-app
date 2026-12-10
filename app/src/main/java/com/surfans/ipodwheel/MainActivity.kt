@@ -4,11 +4,14 @@ import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
@@ -16,6 +19,7 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsetsController
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.LinearLayout
@@ -23,6 +27,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -30,10 +35,16 @@ import java.util.Locale
 class MainActivity : AppCompatActivity() {
 
     private lateinit var palette: MaterialYouPalette
+    private var compactDisplay: Boolean = false
+
+    private lateinit var pageScrollView: ScrollView
     private lateinit var statusText: TextView
     private lateinit var modeText: TextView
     private lateinit var axisWheelText: TextView
     private lateinit var toggleModeBtn: Button
+
+    private lateinit var themeSummaryText: TextView
+    private lateinit var themePickerBtn: Button
 
     private lateinit var profileChipBtn: Button
     private lateinit var profileMetaBtn: Button
@@ -41,17 +52,29 @@ class MainActivity : AppCompatActivity() {
     private lateinit var slot8Btn: Button
     private lateinit var wheelPreview: WheelPreviewView
 
+    private lateinit var swipeSeek: SeekBar
+    private lateinit var debounceSeek: SeekBar
+    private lateinit var longPressSeek: SeekBar
+    private lateinit var hapticSeek: SeekBar
+    private lateinit var invertCheckbox: CheckBox
+    private lateinit var screenOffCheckbox: CheckBox
+    private lateinit var autoSwitchCheckbox: CheckBox
     private lateinit var centerVolBtn: Button
+
     private lateinit var batteryButton: Button
     private lateinit var notifAccessButton: Button
     private lateinit var logText: TextView
 
     private var selectedProfileId: String = WheelConfigStore.GLOBAL_PROFILE_ID
     private val localFallbackLogs = ArrayDeque<String>()
+    private var latestDiagnosticText: String = "Waiting for physical key press..."
 
     private val serviceLogListener: (List<String>) -> Unit = { logs ->
         if (logs.isNotEmpty()) {
-            logText.text = logs.joinToString("\n")
+            latestDiagnosticText = logs.joinToString("\n")
+            if (::logText.isInitialized) {
+                logText.text = latestDiagnosticText
+            }
         }
     }
 
@@ -62,59 +85,72 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WheelConfigStore.load(this)
+        compactDisplay = WheelConfigStore.isCompactDisplay(this)
         palette = WheelConfigStore.resolvePalette(this)
+        buildScreenContent()
         applyRecentsAndTaskAppearance()
+    }
 
+    private fun buildScreenContent(restoreScrollY: Int = 0) {
         val d = resources.displayMetrics.density
         fun dp(value: Int): Int = (value * d).toInt()
 
-        val pageScrollView = ScrollView(this).apply {
+        val outerPadH = dp(if (compactDisplay) 10 else 16)
+        val outerPadTop = dp(if (compactDisplay) 12 else 18)
+        val outerPadBottom = dp(if (compactDisplay) 18 else 26)
+        val cardPadH = dp(if (compactDisplay) 10 else 14)
+        val cardPadV = dp(if (compactDisplay) 10 else 12)
+        val cardGap = dp(if (compactDisplay) 9 else 12)
+
+        pageScrollView = ScrollView(this).apply {
             isFillViewport = true
             setBackgroundColor(palette.surfaceDeep)
         }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(18), dp(16), dp(26))
+            setPadding(outerPadH, outerPadTop, outerPadH, outerPadBottom)
             setBackgroundColor(palette.surfaceDeep)
         }
 
         // Header
         root.addView(TextView(this).apply {
-            text = "SurFí"
-            textSize = 22f
-            setTypeface(null, Typeface.BOLD)
+            text = if (palette.wheelStyle == ThemeWheelStyle.ROCKBOX) "[ SURFI // SYSTEM ]" else "SurFí"
+            textSize = if (compactDisplay) 19f else 22f
+            typeface = themedTypeface(bold = true)
             setTextColor(palette.textPrimary)
         })
         root.addView(TextView(this).apply {
             text = "System Wheel & Radial Controls"
-            textSize = 12f
+            textSize = if (compactDisplay) 11f else 12f
+            typeface = themedTypeface(bold = false)
             setTextColor(palette.textSecondary)
-            setPadding(0, dp(2), 0, dp(12))
+            setPadding(0, dp(2), 0, cardGap)
         })
 
         // 1. Live Status & Quick Mode Toggle Card
-        val statusCard = createCard(dp(14), dp(12)).apply {
-            layoutParams = marginBottomParams(dp(12))
+        val statusCard = createCard(cardPadH, cardPadV).apply {
+            layoutParams = marginBottomParams(cardGap)
         }
         statusText = TextView(this).apply {
-            textSize = 13.5f
-            setTypeface(null, Typeface.BOLD)
+            textSize = if (compactDisplay) 12.5f else 13.5f
+            typeface = themedTypeface(bold = true)
         }
         statusCard.addView(statusText)
 
         modeText = TextView(this).apply {
-            textSize = 13.5f
-            setTypeface(null, Typeface.BOLD)
+            textSize = if (compactDisplay) 12.5f else 13.5f
+            typeface = themedTypeface(bold = true)
             setTextColor(palette.accent)
-            setPadding(0, dp(6), 0, dp(2))
+            setPadding(0, dp(5), 0, dp(2))
         }
         statusCard.addView(modeText)
 
         axisWheelText = TextView(this).apply {
-            textSize = 12f
+            textSize = if (compactDisplay) 11f else 12f
+            typeface = themedTypeface(bold = false)
             setTextColor(palette.textSecondary)
-            setPadding(0, 0, 0, dp(10))
+            setPadding(0, 0, 0, dp(8))
         }
         statusCard.addView(axisWheelText)
 
@@ -130,9 +166,29 @@ class MainActivity : AppCompatActivity() {
         statusCard.addView(toggleModeBtn)
         root.addView(statusCard)
 
-        // 2. Interactive Radial Wheel Card + Profiles
-        val wheelCard = createCard(dp(14), dp(12)).apply {
-            layoutParams = marginBottomParams(dp(12))
+        // 2. Appearance & Themes Card (7 Presets including iPod Classic & Rockbox)
+        val themeCard = createCard(cardPadH, cardPadV).apply {
+            layoutParams = marginBottomParams(cardGap)
+        }
+        themeCard.addView(sectionHeader("APPEARANCE & THEME"))
+        themeSummaryText = TextView(this).apply {
+            text = "${palette.themeId.displayName} — ${palette.themeId.subtitle}"
+            textSize = if (compactDisplay) 11.5f else 12.5f
+            typeface = themedTypeface(bold = false)
+            setTextColor(palette.textPrimary)
+            setPadding(0, 0, 0, dp(8))
+        }
+        themeCard.addView(themeSummaryText)
+
+        themePickerBtn = createCompactButton("Choose Theme (7 Presets)", accent = true).apply {
+            setOnClickListener { showThemePickerDialog() }
+        }
+        themeCard.addView(themePickerBtn)
+        root.addView(themeCard)
+
+        // 3. Interactive Radial Wheel Card + Profiles
+        val wheelCard = createCard(cardPadH, cardPadV).apply {
+            layoutParams = marginBottomParams(cardGap)
         }
         wheelCard.addView(sectionHeader("RADIAL WHEEL CUSTOMIZER"))
 
@@ -194,13 +250,13 @@ class MainActivity : AppCompatActivity() {
         wheelCard.addView(wheelPreview)
         root.addView(wheelCard)
 
-        // 3. Sensitivity, Behavior & Tuning Card
-        val tuningCard = createCard(dp(14), dp(12)).apply {
-            layoutParams = marginBottomParams(dp(12))
+        // 4. Sensitivity, Behavior & Tuning Card
+        val tuningCard = createCard(cardPadH, cardPadV).apply {
+            layoutParams = marginBottomParams(cardGap)
         }
         tuningCard.addView(sectionHeader("WHEEL FEEL & BEHAVIOR"))
 
-        addSliderRow(
+        swipeSeek = addSliderRow(
             parent = tuningCard,
             title = "Swipe Travel & Speed",
             minVal = 10,
@@ -209,7 +265,7 @@ class MainActivity : AppCompatActivity() {
             formatter = { "$it%" },
             onChanged = { WheelConfigStore.setSwipeSensitivity(this, it) }
         )
-        addSliderRow(
+        debounceSeek = addSliderRow(
             parent = tuningCard,
             title = "Focus Step Debounce",
             minVal = 20,
@@ -218,7 +274,7 @@ class MainActivity : AppCompatActivity() {
             formatter = { "${it} ms" },
             onChanged = { WheelConfigStore.setWheelDebounceMs(this, it) }
         )
-        addSliderRow(
+        longPressSeek = addSliderRow(
             parent = tuningCard,
             title = "Long-Press Hold Delay",
             minVal = 250,
@@ -227,7 +283,7 @@ class MainActivity : AppCompatActivity() {
             formatter = { "${it} ms" },
             onChanged = { WheelConfigStore.setLongPressDelayMs(this, it) }
         )
-        addSliderRow(
+        hapticSeek = addSliderRow(
             parent = tuningCard,
             title = "Haptic Strength",
             minVal = 0,
@@ -243,26 +299,40 @@ class MainActivity : AppCompatActivity() {
         }
         tuningCard.addView(centerVolBtn)
 
-        tuningCard.addView(createToggleRow(
+        invertCheckbox = createToggleRow(
             label = "Invert Focus Wheel Scroll Direction",
             checked = WheelConfigStore.invertWheelDirection
-        ) { WheelConfigStore.setInvertWheel(this, it) })
+        ) { WheelConfigStore.setInvertWheel(this, it) }
+        tuningCard.addView(invertCheckbox)
 
-        tuningCard.addView(createToggleRow(
+        screenOffCheckbox = createToggleRow(
             label = "Screen-Off Hardware Volume Passthrough",
             checked = WheelConfigStore.screenOffVolumePassthrough
-        ) { WheelConfigStore.setScreenOffVolumePassthrough(this, it) })
+        ) { WheelConfigStore.setScreenOffVolumePassthrough(this, it) }
+        tuningCard.addView(screenOffCheckbox)
 
-        tuningCard.addView(createToggleRow(
+        autoSwitchCheckbox = createToggleRow(
             label = "Auto-Switch Per-App Profiles",
             checked = WheelConfigStore.autoSwitchPerApp
-        ) { WheelConfigStore.setAutoSwitchPerApp(this, it) })
+        ) { WheelConfigStore.setAutoSwitchPerApp(this, it) }
+        tuningCard.addView(autoSwitchCheckbox)
+
+        val resetDefaultsBtn = createCompactButton("Reset Wheel Feel to Defaults", accent = false).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+            setOnClickListener { resetWheelBehaviorToDefaults() }
+        }
+        tuningCard.addView(resetDefaultsBtn)
 
         root.addView(tuningCard)
 
-        // 4. System Integration & Persistence Card
-        val sysCard = createCard(dp(14), dp(12)).apply {
-            layoutParams = marginBottomParams(dp(12))
+        // 5. System Integration & Persistence Card
+        val sysCard = createCard(cardPadH, cardPadV).apply {
+            layoutParams = marginBottomParams(cardGap)
         }
         sysCard.addView(sectionHeader("SYSTEM INTEGRATION"))
 
@@ -306,13 +376,14 @@ class MainActivity : AppCompatActivity() {
 
         sysCard.addView(TextView(this).apply {
             text = "Tip: Add the SurFí Quick Settings tile in your pull-down shade for instant one-tap mode switching."
-            textSize = 11.5f
+            textSize = if (compactDisplay) 11f else 11.5f
+            typeface = themedTypeface(bold = false)
             setTextColor(palette.textSecondary)
             setPadding(dp(4), dp(4), dp(4), 0)
         })
         root.addView(sysCard)
 
-        // 5. Collapsible Controls Reference
+        // 6. Collapsible Controls Reference
         val controlsBody = TextView(this).apply {
             text = "• Play/Pause Hold: Toggle Nav <-> Volume / Media (or Unlock)\n" +
                 "• Play/Pause Tap: Home (Nav) | Play/Pause (Vol)\n" +
@@ -322,30 +393,38 @@ class MainActivity : AppCompatActivity() {
                 "• [Nav] Forward: Recents (Tap) | Focus <-> Swipe (Hold)\n" +
                 "• [Vol/Media] Reverse / Forward Hold: Seek Backward / Forward\n" +
                 "• [Swipe Mode] CCW = Up/Left, CW = Down/Right (dead center)"
-            textSize = 12f
-            setLineSpacing(0f, 1.22f)
+            textSize = if (compactDisplay) 11f else 12f
+            typeface = themedTypeface(bold = false)
+            setLineSpacing(0f, 1.2f)
             setTextColor(palette.textPrimary)
             visibility = View.GONE
             setPadding(0, dp(8), 0, 0)
         }
-        root.addView(createCollapsibleCard("CONTROLS REFERENCE", controlsBody, dp(14), dp(12)).apply {
-            layoutParams = marginBottomParams(dp(12))
+        root.addView(createCollapsibleCard("CONTROLS REFERENCE", controlsBody, cardPadH, cardPadV).apply {
+            layoutParams = marginBottomParams(cardGap)
         })
 
-        // 6. Collapsible Hardware Keycode Diagnostics
+        // 7. Collapsible Hardware Keycode Diagnostics
         logText = TextView(this).apply {
-            text = "Waiting for physical key press..."
-            textSize = 11f
+            text = latestDiagnosticText
+            textSize = if (compactDisplay) 10.5f else 11f
             typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#A5D6A7"))
+            setTextColor(
+                if (palette.isLight) Color.parseColor("#1B5E20") else Color.parseColor("#A5D6A7")
+            )
             visibility = View.GONE
             setPadding(0, dp(8), 0, 0)
         }
-        root.addView(createCollapsibleCard("HARDWARE DIAGNOSTICS", logText, dp(14), dp(12)))
+        root.addView(createCollapsibleCard("HARDWARE DIAGNOSTICS", logText, cardPadH, cardPadV))
 
         pageScrollView.addView(root)
         setContentView(pageScrollView)
         refreshWheelPreview()
+        updateStatus()
+
+        if (restoreScrollY > 0) {
+            pageScrollView.post { pageScrollView.scrollTo(0, restoreScrollY) }
+        }
     }
 
     override fun onStart() {
@@ -374,13 +453,77 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyRecentsAndTaskAppearance() {
         try {
+            window.statusBarColor = palette.surfaceDeep
+            window.navigationBarColor = palette.surfaceDeep
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val flags = if (palette.isLight) {
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                } else {
+                    0
+                }
+                window.insetsController?.setSystemBarsAppearance(
+                    flags,
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                )
+            }
+
             val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
             am.appTasks.forEach { it.setExcludeFromRecents(WheelConfigStore.hideFromRecents) }
-            val bmp = BitmapFactory.decodeResource(resources, R.mipmap.ic_launcher)
+            val bmp = renderLauncherBitmap(128)
             @Suppress("DEPRECATION")
             setTaskDescription(ActivityManager.TaskDescription("SurFí", bmp, palette.surfaceDeep))
         } catch (_: Throwable) {
         }
+    }
+
+    private fun renderLauncherBitmap(sizePx: Int): Bitmap? {
+        val drawable = ContextCompat.getDrawable(this, R.mipmap.ic_launcher) ?: return null
+        val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        return bmp
+    }
+
+    private fun showThemePickerDialog() {
+        val themes = SurfiThemeId.entries
+        val current = WheelConfigStore.selectedTheme
+        val labels = themes.map { theme ->
+            val mark = if (theme == current) "✓ " else ""
+            "$mark${theme.displayName} — ${theme.subtitle}"
+        }.toTypedArray()
+
+        val dialogTheme = if (palette.isLight) {
+            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        } else {
+            android.R.style.Theme_DeviceDefault_Dialog_Alert
+        }
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle("Choose SurFí Theme")
+            .setItems(labels) { _, idx ->
+                val chosen = themes[idx]
+                WheelConfigStore.setSelectedTheme(this, chosen)
+                palette = WheelConfigStore.resolvePalette(this)
+                val scrollY = if (::pageScrollView.isInitialized) pageScrollView.scrollY else 0
+                applyRecentsAndTaskAppearance()
+                buildScreenContent(restoreScrollY = scrollY)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun resetWheelBehaviorToDefaults() {
+        WheelConfigStore.resetWheelBehaviorDefaults(this)
+        swipeSeek.progress = (WheelConfigStore.swipeSensitivity - 10).coerceIn(0, swipeSeek.max)
+        debounceSeek.progress = (WheelConfigStore.wheelDebounceMs - 20).coerceIn(0, debounceSeek.max)
+        longPressSeek.progress = (WheelConfigStore.longPressDelayMs - 250).coerceIn(0, longPressSeek.max)
+        hapticSeek.progress = WheelConfigStore.hapticStrength.coerceIn(0, hapticSeek.max)
+        invertCheckbox.isChecked = WheelConfigStore.invertWheelDirection
+        screenOffCheckbox.isChecked = WheelConfigStore.screenOffVolumePassthrough
+        autoSwitchCheckbox.isChecked = WheelConfigStore.autoSwitchPerApp
+        centerVolBtn.text = "Vol-Mode Center: ${WheelConfigStore.centerVolAction.label}"
     }
 
     private fun refreshWheelPreview() {
@@ -410,7 +553,12 @@ class MainActivity : AppCompatActivity() {
             names.add(p.label)
             ids.add(p.packageName)
         }
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val dialogTheme = if (palette.isLight) {
+            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        } else {
+            android.R.style.Theme_DeviceDefault_Dialog_Alert
+        }
+        AlertDialog.Builder(this, dialogTheme)
             .setTitle("Select Wheel Profile")
             .setItems(names.toTypedArray()) { _, idx ->
                 selectedProfileId = ids[idx]
@@ -437,7 +585,12 @@ class MainActivity : AppCompatActivity() {
             "Delete This App Profile",
             "+ Add Another App Profile..."
         )
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val dialogTheme = if (palette.isLight) {
+            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        } else {
+            android.R.style.Theme_DeviceDefault_Dialog_Alert
+        }
+        AlertDialog.Builder(this, dialogTheme)
             .setTitle("App Profile (${currentMode?.label ?: "Inherit"})")
             .setItems(items) { _, idx ->
                 when (idx) {
@@ -461,7 +614,12 @@ class MainActivity : AppCompatActivity() {
     private fun showCenterVolActionDialog() {
         val options = CenterVolAction.entries
         val labels = options.map { it.label }.toTypedArray()
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        val dialogTheme = if (palette.isLight) {
+            android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        } else {
+            android.R.style.Theme_DeviceDefault_Dialog_Alert
+        }
+        AlertDialog.Builder(this, dialogTheme)
             .setTitle("Center Tap in Volume / Media Mode")
             .setItems(labels) { _, idx ->
                 val chosen = options[idx]
@@ -483,9 +641,12 @@ class MainActivity : AppCompatActivity() {
         }
         statusText.setTextColor(
             when {
-                enabled && running && WheelRemapService.isPocketLocked -> Color.parseColor("#FFD54F")
-                enabled && running -> Color.parseColor("#69F0AE")
-                else -> Color.parseColor("#FF5252")
+                enabled && running && WheelRemapService.isPocketLocked ->
+                    if (palette.isLight) Color.parseColor("#9A6700") else Color.parseColor("#FFD54F")
+                enabled && running ->
+                    if (palette.isLight) Color.parseColor("#1B7A3D") else Color.parseColor("#69F0AE")
+                else ->
+                    if (palette.isLight) Color.parseColor("#C62828") else Color.parseColor("#FF5252")
             }
         )
 
@@ -517,23 +678,28 @@ class MainActivity : AppCompatActivity() {
         notifAccessButton.alpha = if (notifGranted) 0.78f else 1f
     }
 
+    private fun themedTypeface(bold: Boolean): Typeface {
+        val base = if (palette.useMonospace) Typeface.MONOSPACE else Typeface.SANS_SERIF
+        return Typeface.create(base, if (bold) Typeface.BOLD else Typeface.NORMAL)
+    }
+
     private fun sectionHeader(text: String): TextView {
         val d = resources.displayMetrics.density
         return TextView(this).apply {
-            this.text = text
-            textSize = 11.5f
-            setTypeface(null, Typeface.BOLD)
+            this.text = if (palette.wheelStyle == ThemeWheelStyle.ROCKBOX) "[ $text ]" else text
+            textSize = if (compactDisplay) 11f else 11.5f
+            typeface = themedTypeface(bold = true)
             setTextColor(palette.accent)
-            setPadding(0, 0, 0, (8f * d).toInt())
+            setPadding(0, 0, 0, (7f * d).toInt())
         }
     }
 
     private fun createCard(padH: Int, padV: Int): LinearLayout {
         val d = resources.displayMetrics.density
         val bg = GradientDrawable().apply {
-            cornerRadius = 16f * d
+            cornerRadius = palette.cornerRadiusDp * d
             setColor(palette.surfaceCard)
-            setStroke((1f * d).toInt().coerceAtLeast(1), WheelConfigStore.withAlpha(palette.textSecondary, 38))
+            setStroke((1f * d).toInt().coerceAtLeast(1), palette.borderColor)
         }
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -551,8 +717,8 @@ class MainActivity : AppCompatActivity() {
         val card = createCard(padH, padV)
         val header = TextView(this).apply {
             text = "$titleText  ▸"
-            textSize = 11.5f
-            setTypeface(null, Typeface.BOLD)
+            textSize = if (compactDisplay) 11f else 11.5f
+            typeface = themedTypeface(bold = true)
             setTextColor(palette.accent)
             minimumHeight = (36f * resources.displayMetrics.density).toInt()
             gravity = Gravity.CENTER_VERTICAL
@@ -570,48 +736,59 @@ class MainActivity : AppCompatActivity() {
     private fun createPillButton(label: String, accent: Boolean): Button {
         val d = resources.displayMetrics.density
         val bg = GradientDrawable().apply {
-            cornerRadius = 14f * d
+            cornerRadius = palette.buttonRadiusDp * d
             setColor(if (accent) palette.accent else palette.surfaceElevated)
+            if (!accent && (palette.wheelStyle == ThemeWheelStyle.ROCKBOX || palette.isLight)) {
+                setStroke((1f * d).toInt().coerceAtLeast(1), palette.borderColor)
+            }
         }
         return Button(this).apply {
             text = label
             isAllCaps = false
-            textSize = 13f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(if (accent) Color.parseColor("#081318") else palette.textPrimary)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            textSize = if (compactDisplay) 12f else 13f
+            typeface = themedTypeface(bold = true)
+            setTextColor(if (accent) palette.accentTextOnFill else palette.textPrimary)
             background = bg
-            minimumHeight = (48f * d).toInt()
-            setPadding((14f * d).toInt(), (9f * d).toInt(), (14f * d).toInt(), (9f * d).toInt())
+            minimumHeight = ((if (compactDisplay) 44f else 48f) * d).toInt()
+            setPadding((12f * d).toInt(), (8f * d).toInt(), (12f * d).toInt(), (8f * d).toInt())
         }
     }
 
     private fun createCompactButton(label: String, accent: Boolean): Button {
         val d = resources.displayMetrics.density
         val bg = GradientDrawable().apply {
-            cornerRadius = 12f * d
+            cornerRadius = palette.buttonRadiusDp * d
             setColor(if (accent) palette.accent else palette.surfaceElevated)
+            if (!accent && (palette.wheelStyle == ThemeWheelStyle.ROCKBOX || palette.isLight)) {
+                setStroke((1f * d).toInt().coerceAtLeast(1), palette.borderColor)
+            }
         }
         return Button(this).apply {
             text = label
             isAllCaps = false
-            textSize = 12f
-            maxLines = 1
+            textSize = if (compactDisplay) 11.5f else 12f
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(if (accent) Color.parseColor("#081318") else palette.textPrimary)
+            typeface = themedTypeface(bold = true)
+            setTextColor(if (accent) palette.accentTextOnFill else palette.textPrimary)
             background = bg
-            minimumHeight = (42f * d).toInt()
-            setPadding((12f * d).toInt(), (6f * d).toInt(), (12f * d).toInt(), (6f * d).toInt())
+            minimumHeight = ((if (compactDisplay) 40f else 42f) * d).toInt()
+            setPadding((10f * d).toInt(), (6f * d).toInt(), (10f * d).toInt(), (6f * d).toInt())
         }
     }
 
     private fun styleSegmented(btn: Button, selected: Boolean) {
         val d = resources.displayMetrics.density
         btn.background = GradientDrawable().apply {
-            cornerRadius = 12f * d
+            cornerRadius = palette.buttonRadiusDp * d
             setColor(if (selected) palette.accent else palette.surfaceElevated)
+            if (!selected && (palette.wheelStyle == ThemeWheelStyle.ROCKBOX || palette.isLight)) {
+                setStroke((1f * d).toInt().coerceAtLeast(1), palette.borderColor)
+            }
         }
-        btn.setTextColor(if (selected) Color.parseColor("#081318") else palette.textPrimary)
+        btn.setTextColor(if (selected) palette.accentTextOnFill else palette.textPrimary)
     }
 
     private fun createToggleRow(
@@ -622,10 +799,12 @@ class MainActivity : AppCompatActivity() {
         val d = resources.displayMetrics.density
         return CheckBox(this).apply {
             text = label
-            textSize = 12.5f
+            textSize = if (compactDisplay) 11.5f else 12.5f
+            typeface = themedTypeface(bold = false)
             setTextColor(palette.textPrimary)
+            buttonTintList = ColorStateList.valueOf(palette.accent)
             isChecked = checked
-            minimumHeight = (42f * d).toInt()
+            minimumHeight = (40f * d).toInt()
             setPadding((4f * d).toInt(), (4f * d).toInt(), (4f * d).toInt(), (4f * d).toInt())
             setOnCheckedChangeListener { _, isChecked -> onToggle(isChecked) }
         }
@@ -639,7 +818,7 @@ class MainActivity : AppCompatActivity() {
         initial: Int,
         formatter: (Int) -> String,
         onChanged: (Int) -> Unit
-    ) {
+    ): SeekBar {
         val d = resources.displayMetrics.density
         val rowHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -647,14 +826,15 @@ class MainActivity : AppCompatActivity() {
         }
         val labelView = TextView(this).apply {
             text = title
-            textSize = 12.5f
+            textSize = if (compactDisplay) 11.5f else 12.5f
+            typeface = themedTypeface(bold = false)
             setTextColor(palette.textPrimary)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val valView = TextView(this).apply {
             text = formatter(initial)
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
+            textSize = if (compactDisplay) 11.5f else 12f
+            typeface = themedTypeface(bold = true)
             setTextColor(palette.accent)
         }
         rowHeader.addView(labelView)
@@ -664,6 +844,10 @@ class MainActivity : AppCompatActivity() {
         val seek = SeekBar(this).apply {
             max = (maxVal - minVal).coerceAtLeast(1)
             progress = (initial - minVal).coerceIn(0, max)
+            progressTintList = ColorStateList.valueOf(palette.accent)
+            thumbTintList = ColorStateList.valueOf(palette.accent)
+            progressBackgroundTintList =
+                ColorStateList.valueOf(WheelConfigStore.withAlpha(palette.textSecondary, 90))
             setPadding((6f * d).toInt(), (4f * d).toInt(), (6f * d).toInt(), (8f * d).toInt())
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
@@ -676,6 +860,7 @@ class MainActivity : AppCompatActivity() {
             })
         }
         parent.addView(seek)
+        return seek
     }
 
     private fun marginBottomParams(bottomPx: Int): LinearLayout.LayoutParams {
@@ -700,7 +885,10 @@ class MainActivity : AppCompatActivity() {
 
             localFallbackLogs.addFirst(line)
             if (localFallbackLogs.size > 40) localFallbackLogs.removeLast()
-            logText.text = localFallbackLogs.joinToString("\n")
+            latestDiagnosticText = localFallbackLogs.joinToString("\n")
+            if (::logText.isInitialized) {
+                logText.text = latestDiagnosticText
+            }
             updateStatus()
             if (event.keyCode == KeyEvent.KEYCODE_CAMERA) {
                 return true

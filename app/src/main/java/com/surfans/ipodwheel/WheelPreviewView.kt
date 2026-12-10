@@ -51,17 +51,9 @@ class WheelPreviewView(
     }
     private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
-    private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    }
-    private val hubTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    }
-    private val hubSubPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-    }
+    private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val hubTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val hubSubPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
 
     private val arcRect = RectF()
     private var lastCx = 0f
@@ -73,15 +65,19 @@ class WheelPreviewView(
         palette = newPalette
         slots = newSlots
         profileTitle = profileLabel
+        val base = if (palette.useMonospace) Typeface.MONOSPACE else Typeface.DEFAULT
+        labelPaint.typeface = Typeface.create(base, Typeface.BOLD)
+        hubTitlePaint.typeface = Typeface.create(base, Typeface.BOLD)
+        hubSubPaint.typeface = Typeface.create(base, Typeface.NORMAL)
         invalidate()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val desired = (268f * density).toInt()
+        val compact = WheelConfigStore.isCompactDisplay(context)
+        val desired = ((if (compact) 204f else 258f) * density).toInt()
         val w = resolveSize(desired, widthMeasureSpec)
-        val h = resolveSize(desired, heightMeasureSpec)
-        val side = min(w, desired.coerceAtLeast((248f * density).toInt()))
-        setMeasuredDimension(w, min(h.coerceAtLeast(desired), side + (16f * density).toInt()))
+        val side = min(w.coerceAtLeast((170f * density).toInt()), desired)
+        setMeasuredDimension(w, side + (8f * density).toInt())
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -90,12 +86,14 @@ class WheelPreviewView(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
+        val compact = w <= 460f || WheelConfigStore.isCompactDisplay(context)
         val slotCount = slots.size.coerceAtLeast(4)
         val isEight = slotCount >= 8
+        val style = palette.wheelStyle
 
         val cx = w * 0.5f
         val cy = h * 0.5f
-        val wheelRadius = min(w, h) * 0.46f
+        val wheelRadius = min(w, h) * 0.47f
         val hubRadius = wheelRadius * (if (isEight) 0.31f else 0.35f)
         val ringMidRadius = (wheelRadius + hubRadius) * 0.5f
         val ringThickness = wheelRadius - hubRadius
@@ -105,24 +103,30 @@ class WheelPreviewView(
         lastWheelR = wheelRadius
         lastHubR = hubRadius
 
-        wheelBgPaint.color = WheelConfigStore.withAlpha(palette.surfaceDeep, 235)
+        wheelBgPaint.color = palette.wheelDiscColor
         canvas.drawCircle(cx, cy, wheelRadius, wheelBgPaint)
 
-        wheelRimPaint.color = WheelConfigStore.withAlpha(palette.accent, 95)
+        wheelRimPaint.color = palette.wheelRimColor
         canvas.drawCircle(cx, cy, wheelRadius, wheelRimPaint)
 
-        // Highlight pressed wedge if touching
         if (pressedIndex in slots.indices) {
             val sweep = 360f / slotCount
             val angle = slots[pressedIndex].direction.angleDeg
             arcRect.set(cx - ringMidRadius, cy - ringMidRadius, cx + ringMidRadius, cy + ringMidRadius)
-            highlightArcPaint.color = WheelConfigStore.withAlpha(palette.accent, 68)
+            highlightArcPaint.color = if (style == ThemeWheelStyle.IPOD_CLASSIC || style == ThemeWheelStyle.ROCKBOX) {
+                palette.accent
+            } else {
+                palette.accentSoft
+            }
             highlightArcPaint.strokeWidth = ringThickness * 0.92f
             canvas.drawArc(arcRect, angle - sweep * 0.5f, sweep, false, highlightArcPaint)
         }
 
-        // Dividers
-        dividerPaint.color = WheelConfigStore.withAlpha(palette.textSecondary, 45)
+        dividerPaint.color = if (style == ThemeWheelStyle.ROCKBOX) {
+            WheelConfigStore.withAlpha(palette.borderColor, 180)
+        } else {
+            WheelConfigStore.withAlpha(palette.textSecondary, 48)
+        }
         val sectorDeg = 360f / slotCount
         val startDivDeg = -90f + sectorDeg * 0.5f
         for (i in 0 until slotCount) {
@@ -138,7 +142,7 @@ class WheelPreviewView(
             )
         }
 
-        // Slots
+        val solidPressTheme = (style == ThemeWheelStyle.IPOD_CLASSIC || style == ThemeWheelStyle.ROCKBOX)
         for (i in 0 until slotCount) {
             val slot = slots.getOrNull(i) ?: continue
             val rad = Math.toRadians(slot.direction.angleDeg.toDouble())
@@ -147,40 +151,56 @@ class WheelPreviewView(
             val sy = cy + slotR * sin(rad).toFloat()
 
             val isPressed = (i == pressedIndex)
-            val iconSize = if (isEight) min(ringThickness * 0.21f, 10.5f * density) else min(ringThickness * 0.27f, 13.5f * density)
+            val iconColor = when {
+                isPressed && solidPressTheme -> palette.accentTextOnFill
+                isPressed -> palette.textPrimary
+                else -> palette.accent
+            }
+            val textColor = if (isPressed && solidPressTheme) palette.accentTextOnFill else palette.textPrimary
+
+            val iconSize = when {
+                isEight && compact -> min(ringThickness * 0.20f, 8.8f * density)
+                isEight -> min(ringThickness * 0.21f, 10.5f * density)
+                compact -> min(ringThickness * 0.25f, 11.5f * density)
+                else -> min(ringThickness * 0.27f, 13.5f * density)
+            }
             RadialIconDrawer.drawActionIcon(
                 canvas = canvas,
                 actionType = slot.actionType,
                 cx = sx,
-                cy = sy - (if (isEight) 5f else 7f) * density,
+                cy = sy - (if (isEight) 4.5f else 6.5f) * density,
                 radius = iconSize,
-                color = if (isPressed) palette.textPrimary else palette.accent,
+                color = iconColor,
                 density = density,
                 iconPaint = iconPaint,
                 iconFillPaint = iconFillPaint
             )
 
-            labelPaint.color = palette.textPrimary
-            labelPaint.textSize = (if (isEight) 8.5f else 10.5f) * density
-            val maxW = if (isEight) ringThickness * 0.78f else ringThickness * 1.15f
+            labelPaint.color = textColor
+            labelPaint.textSize = when {
+                isEight && compact -> 7.6f * density
+                isEight -> 8.5f * density
+                compact -> 9.2f * density
+                else -> 10.5f * density
+            }
+            val maxW = if (isEight) ringThickness * 0.78f else ringThickness * 1.12f
             val txt = TextUtils.ellipsize(slot.displayLabel, labelPaint, maxW, TextUtils.TruncateAt.END).toString()
-            canvas.drawText(txt, sx, sy + (if (isEight) 10.5f else 13f) * density, labelPaint)
+            canvas.drawText(txt, sx, sy + (if (isEight) 9.5f else 12f) * density, labelPaint)
         }
 
-        // Hub
-        hubBgPaint.color = palette.surfaceCard
+        hubBgPaint.color = palette.wheelHubColor
         canvas.drawCircle(cx, cy, hubRadius, hubBgPaint)
-        hubRimPaint.color = WheelConfigStore.withAlpha(palette.accent, 145)
+        hubRimPaint.color = if (style == ThemeWheelStyle.IPOD_CLASSIC) palette.wheelRimColor else WheelConfigStore.withAlpha(palette.accent, 160)
         canvas.drawCircle(cx, cy, hubRadius, hubRimPaint)
 
         hubTitlePaint.color = palette.textPrimary
-        hubTitlePaint.textSize = (if (isEight) 10.5f else 11.5f) * density
+        hubTitlePaint.textSize = (if (compact || isEight) 9.5f else 11.5f) * density
         val hubTxt = TextUtils.ellipsize(profileTitle, hubTitlePaint, hubRadius * 1.65f, TextUtils.TruncateAt.END).toString()
         canvas.drawText(hubTxt, cx, cy - 1f * density, hubTitlePaint)
 
         hubSubPaint.color = palette.accent
-        hubSubPaint.textSize = 8.5f * density
-        canvas.drawText("Tap Wedge", cx, cy + 12f * density, hubSubPaint)
+        hubSubPaint.textSize = (if (compact) 7.6f else 8.5f) * density
+        canvas.drawText("Tap Wedge", cx, cy + 11f * density, hubSubPaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -226,9 +246,8 @@ class WheelPreviewView(
         val dx = x - lastCx
         val dy = y - lastCy
         val dist = hypot(dx, dy)
-        if (dist < lastHubR * 0.7f || dist > lastWheelR * 1.10f) return -1
+        if (dist < lastHubR * 0.7f || dist > lastWheelR * 1.12f) return -1
 
-        // Convert to degrees where Top (-90) = 0, clockwise 0..360
         var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat() + 90f
         if (deg < 0f) deg += 360f
 

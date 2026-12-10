@@ -103,28 +103,39 @@ class OverlayController(private val context: Context) {
 
                 val palette = WheelConfigStore.resolvePalette(context)
                 val density = context.resources.displayMetrics.density
+                val compact = WheelConfigStore.isCompactDisplay(context)
+                val style = palette.wheelStyle
+                val corner = when (style) {
+                    ThemeWheelStyle.ROCKBOX -> 2f * density
+                    ThemeWheelStyle.IPOD_CLASSIC -> 8f * density
+                    ThemeWheelStyle.STANDARD -> 24f * density
+                }
                 val bg = GradientDrawable().apply {
-                    cornerRadius = 24f * density
+                    cornerRadius = corner
                     setColor(
-                        if (highlightAccent) WheelConfigStore.withAlpha(palette.surfaceCard, 240)
-                        else WheelConfigStore.withAlpha(palette.surfaceDeep, 240)
+                        if (highlightAccent) WheelConfigStore.withAlpha(palette.surfaceCard, 244)
+                        else WheelConfigStore.withAlpha(palette.surfaceDeep, 244)
                     )
                     setStroke(
                         (1.5f * density).toInt().coerceAtLeast(1),
-                        if (highlightAccent) palette.accent else palette.textSecondary
+                        if (highlightAccent) palette.accent else palette.borderColor
                     )
                 }
 
+                val formattedText = if (style == ThemeWheelStyle.ROCKBOX) "[ ${text.uppercase()} ]" else text
                 val pill = TextView(context).apply {
-                    this.text = text
-                    textSize = 13f
-                    setTypeface(null, Typeface.BOLD)
+                    this.text = formattedText
+                    textSize = if (compact) 11.5f else 13f
+                    typeface = Typeface.create(
+                        if (palette.useMonospace) Typeface.MONOSPACE else Typeface.DEFAULT,
+                        Typeface.BOLD
+                    )
                     setTextColor(palette.textPrimary)
                     setPadding(
-                        (18f * density).toInt(),
-                        (9f * density).toInt(),
-                        (18f * density).toInt(),
-                        (9f * density).toInt()
+                        ((if (compact) 14f else 18f) * density).toInt(),
+                        ((if (compact) 7f else 9f) * density).toInt(),
+                        ((if (compact) 14f else 18f) * density).toInt(),
+                        ((if (compact) 7f else 9f) * density).toInt()
                     )
                     background = bg
                     alpha = 0f
@@ -142,7 +153,7 @@ class OverlayController(private val context: Context) {
                     PixelFormat.TRANSLUCENT
                 ).apply {
                     gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                    y = (36f * density).toInt()
+                    y = ((if (compact) 22f else 36f) * density).toInt()
                 }
 
                 wm.addView(pill, params)
@@ -600,10 +611,16 @@ class OverlayController(private val context: Context) {
                 currentScreenRect.right + offsetX,
                 currentScreenRect.bottom + offsetY
             )
-            val radius = 12f * density
+            val radius = when (palette.wheelStyle) {
+                ThemeWheelStyle.ROCKBOX -> 2f * density
+                ThemeWheelStyle.IPOD_CLASSIC -> 6f * density
+                ThemeWheelStyle.STANDARD -> 12f * density
+            }
             canvas.drawRoundRect(drawRect, radius, radius, fillPaint)
-            canvas.drawRoundRect(drawRect, radius, radius, outerGlowPaint)
-            canvas.drawRoundRect(drawRect, radius, radius, midGlowPaint)
+            if (palette.wheelStyle != ThemeWheelStyle.ROCKBOX) {
+                canvas.drawRoundRect(drawRect, radius, radius, outerGlowPaint)
+                canvas.drawRoundRect(drawRect, radius, radius, midGlowPaint)
+            }
             canvas.drawRoundRect(drawRect, radius, radius, coreStrokePaint)
         }
 
