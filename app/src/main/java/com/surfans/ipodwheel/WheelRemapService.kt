@@ -164,12 +164,6 @@ class WheelRemapService : AccessibilityService() {
     @Volatile
     private var expectedMusicVolume = -1
 
-    @Volatile
-    private var expectedRingVolume = -1
-
-    @Volatile
-    private var expectedSystemVolume = -1
-
     private var lastVolumeRestoreTimeMs = 0L
     private var isGestureInProgress = false
     private var lastFocusDispatchTime = 0L
@@ -190,10 +184,13 @@ class WheelRemapService : AccessibilityService() {
 
     // Short-lived UI node snapshot cache (~260ms) cuts Binder IPCs by ~85-90% during fast spins
     private var cachedWindowId: Int = -1
+    private var cachedWindowPackage: String? = null
     private var cachedScrollAxis: ScrollAxis? = null
     private var cachedNodes: List<Pair<AccessibilityNodeInfo, Rect>> = emptyList()
     private var cachedNodesTimestampMs: Long = 0L
     private var cachedSelectionIndex: Int = -1
+    private var pendingScrollForward: Boolean = true
+    private var pendingScrollWindowId: Int = -1
 
     private var lastFocusedBounds: Rect? = null
     private var lastFocusedWindowId: Int = -1
@@ -345,6 +342,53 @@ class WheelRemapService : AccessibilityService() {
         drainQueuedSwipeAfterFrame()
     }
 
+    private val queuedSwipeDrainRunnable = Runnable {
+        if (!isGestureInProgress &&
+            queuedSwipeBurstCount > 0 &&
+            isNavigationMode &&
+            !isRadialWheelOpen &&
+            !isPocketLocked &&
+            wheelMode == WheelMode.SWIPE
+        ) {
+            val nextCount = queuedSwipeBurstCount
+            val nextCw = queuedSwipeClockwise
+            queuedSwipeBurstCount = 0
+            performDirectionalSwipe(isClockwise = nextCw, burstCount = nextCount)
+        } else {
+            queuedSwipeBurstCount = 0
+        }
+    }
+
+    private val postScrollFollowupRunnable = Runnable {
+        try {
+            if (!isNavigationMode || isRadialWheelOpen || isPocketLocked || wheelMode != WheelMode.FOCUS) {
+                return@Runnable
+            }
+            val updatedRoot = rootInActiveWindow ?: return@Runnable
+            if (pendingScrollWindowId >= 0 && updatedRoot.windowId != pendingScrollWindowId) {
+                return@Runnable
+            }
+            val pkg = updatedRoot.packageName?.toString()
+            val updatedItems = collectInteractiveNodes(updatedRoot)
+            cachedWindowId = updatedRoot.windowId
+            cachedWindowPackage = pkg
+            cachedScrollAxis = scrollAxis
+            cachedNodes = updatedItems
+            cachedNodesTimestampMs = SystemClock.uptimeMillis()
+            val edgeIdx = if (pendingScrollForward) updatedItems.lastIndex else 0
+            if (edgeIdx in updatedItems.indices) {
+                val edgePair = updatedItems[edgeIdx]
+                focusItem(
+                    target = edgePair.first,
+                    cachedBounds = edgePair.second,
+                    allowShowOnScreen = !isRecentsOrSystemWindow(pkg)
+                )
+                cachedSelectionIndex = edgeIdx
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private val playPauseModeToggleRunnable = Runnable {
         playPauseLongPressHandled = true
         postWorker {
@@ -426,10 +470,10 @@ class WheelRemapService : AccessibilityService() {
             initVibratorOnce()
 
             serviceInfo = serviceInfo?.apply {
-                flags = flags or
+                flags = (flags or
                     AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS or
-                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
-                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS) and
+                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS.inv()
             }
 
             val filter = IntentFilter().apply {
@@ -694,8 +738,6 @@ class WheelRemapService : AccessibilityService() {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
             if (!isScreenInteractiveState && WheelConfigStore.screenOffVolumePassthrough) {
                 expectedMusicVolume = -1
-                expectedRingVolume = -1
-                expectedSystemVolume = -1
                 return super.onKeyEvent(event)
             }
 
@@ -800,29 +842,22 @@ class WheelRemapService : AccessibilityService() {
     }
 
     private fun onVolumeChangedWorker(streamType: Int, newVolume: Int) {
+        if (streamType != AudioManager.STREAM_MUSIC) return
         val now = SystemClock.uptimeMillis()
         if (!isScreenInteractiveState && WheelConfigStore.screenOffVolumePassthrough && !isPocketLocked) {
-            updateExpectedStreamVolume(streamType, newVolume)
+            expectedMusicVolume = newVolume
             return
         }
 
         if (isNavigationMode || isRadialWheelOpen) {
             val recentWheel = (now - lastWheelKeyEventTime) <= 1500L
             if (recentWheel) {
-                restoreSpecificStreamIfChanged(streamType, newVolume)
+                restoreMusicStreamIfChanged(newVolume)
             } else {
-                updateExpectedStreamVolume(streamType, newVolume)
+                expectedMusicVolume = newVolume
             }
         } else {
-            updateExpectedStreamVolume(streamType, newVolume)
-        }
-    }
-
-    private fun updateExpectedStreamVolume(streamType: Int, volume: Int) {
-        when (streamType) {
-            AudioManager.STREAM_MUSIC -> expectedMusicVolume = volume
-            AudioManager.STREAM_RING -> expectedRingVolume = volume
-            AudioManager.STREAM_SYSTEM -> expectedSystemVolume = volume
+            expectedMusicVolume = newVolume
         }
     }
 
@@ -830,33 +865,24 @@ class WheelRemapService : AccessibilityService() {
         try {
             val am = audioManager ?: return
             expectedMusicVolume = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-            expectedRingVolume = am.getStreamVolume(AudioManager.STREAM_RING)
-            expectedSystemVolume = am.getStreamVolume(AudioManager.STREAM_SYSTEM)
         } catch (_: Throwable) {
         }
     }
 
-    private fun restoreSpecificStreamIfChanged(streamType: Int, observedVolume: Int) {
-        val expected = when (streamType) {
-            AudioManager.STREAM_MUSIC -> expectedMusicVolume
-            AudioManager.STREAM_RING -> expectedRingVolume
-            AudioManager.STREAM_SYSTEM -> expectedSystemVolume
-            else -> -1
-        }
+    private fun restoreMusicStreamIfChanged(observedVolume: Int) {
+        val expected = expectedMusicVolume
         if (expected < 0 || observedVolume == expected) return
         val now = SystemClock.uptimeMillis()
         if (now - lastVolumeRestoreTimeMs < 50L) {
-            if (streamType == AudioManager.STREAM_MUSIC) {
-                scheduleVolumeLockSweepCoalesced()
-            }
+            scheduleVolumeLockSweepCoalesced()
             return
         }
         try {
             val am = audioManager ?: return
-            val current = am.getStreamVolume(streamType)
+            val current = am.getStreamVolume(AudioManager.STREAM_MUSIC)
             if (current != expected) {
                 lastVolumeRestoreTimeMs = now
-                am.setStreamVolume(streamType, expected, 0)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, expected, 0)
             }
         } catch (_: Throwable) {
         }
@@ -1069,15 +1095,9 @@ class WheelRemapService : AccessibilityService() {
 
     private fun drainQueuedSwipeAfterFrame() {
         val wh = workerHandler ?: handler
+        wh.removeCallbacks(queuedSwipeDrainRunnable)
         if (queuedSwipeBurstCount > 0 && isNavigationMode && !isRadialWheelOpen && !isPocketLocked && wheelMode == WheelMode.SWIPE) {
-            val nextCount = queuedSwipeBurstCount
-            val nextCw = queuedSwipeClockwise
-            queuedSwipeBurstCount = 0
-            wh.postDelayed({
-                if (!isGestureInProgress && isNavigationMode && !isRadialWheelOpen && !isPocketLocked && wheelMode == WheelMode.SWIPE) {
-                    performDirectionalSwipe(isClockwise = nextCw, burstCount = nextCount)
-                }
-            }, 45L)
+            wh.postDelayed(queuedSwipeDrainRunnable, 45L)
         } else {
             queuedSwipeBurstCount = 0
         }
@@ -1096,13 +1116,17 @@ class WheelRemapService : AccessibilityService() {
         wh.removeCallbacks(processFocusWorkerRunnable)
         wh.removeCallbacks(flushSwipeBurstRunnable)
         wh.removeCallbacks(gestureWatchdogRunnable)
+        wh.removeCallbacks(queuedSwipeDrainRunnable)
+        wh.removeCallbacks(postScrollFollowupRunnable)
     }
 
     private fun invalidateNodeCache() {
         cachedWindowId = -1
+        cachedWindowPackage = null
         cachedNodes = emptyList()
         cachedNodesTimestampMs = 0L
         cachedSelectionIndex = -1
+        (workerHandler ?: handler).removeCallbacks(postScrollFollowupRunnable)
     }
 
     private fun refreshScreenBoundsCache() {
@@ -1278,6 +1302,13 @@ class WheelRemapService : AccessibilityService() {
         }
     }
 
+    private fun isRecentsOrSystemWindow(pkg: String?): Boolean {
+        if (pkg == null) return false
+        return pkg == "com.android.systemui" ||
+            pkg == "android" ||
+            pkg.contains("launcher", ignoreCase = true)
+    }
+
     private fun navigateUI(steps: Int) {
         if (steps == 0) return
         val forward = steps > 0
@@ -1290,28 +1321,34 @@ class WheelRemapService : AccessibilityService() {
             cachedWindowId == lastFocusedWindowId
 
         val root: AccessibilityNodeInfo?
+        val windowPkg: String?
         val items: List<Pair<AccessibilityNodeInfo, Rect>>
         val currentIndex: Int
 
         if (canUseCache) {
             root = null
+            windowPkg = cachedWindowPackage
             items = cachedNodes
             currentIndex = cachedSelectionIndex
         } else {
             root = rootInActiveWindow ?: return
             val winId = root.windowId
+            windowPkg = root.packageName?.toString()
             if (winId != lastFocusedWindowId) {
                 lastFocusedWindowId = winId
                 lastFocusedBounds = null
             }
             items = collectInteractiveNodes(root)
             cachedWindowId = winId
+            cachedWindowPackage = windowPkg
             cachedScrollAxis = scrollAxis
             cachedNodes = items
             cachedNodesTimestampMs = now
             currentIndex = findCurrentFocusIndex(root, items)
             cachedSelectionIndex = currentIndex
         }
+
+        val allowShowOnScreen = !isRecentsOrSystemWindow(windowPkg)
 
         if (items.isNotEmpty()) {
             val targetIndex = when {
@@ -1323,7 +1360,7 @@ class WheelRemapService : AccessibilityService() {
 
             if (targetIndex in items.indices) {
                 val (targetNode, cachedBounds) = items[targetIndex]
-                if (focusItem(targetNode, cachedBounds)) {
+                if (focusItem(targetNode, cachedBounds, allowShowOnScreen)) {
                     cachedSelectionIndex = targetIndex
                     cachedNodesTimestampMs = now
                     vibratePulse(14L)
@@ -1332,8 +1369,10 @@ class WheelRemapService : AccessibilityService() {
                     // Cached node became stale (list refreshed); force clean rescan once
                     invalidateNodeCache()
                     val freshRoot = root ?: rootInActiveWindow ?: return
+                    val freshPkg = freshRoot.packageName?.toString()
                     val freshItems = collectInteractiveNodes(freshRoot)
                     cachedWindowId = freshRoot.windowId
+                    cachedWindowPackage = freshPkg
                     cachedScrollAxis = scrollAxis
                     cachedNodes = freshItems
                     cachedNodesTimestampMs = now
@@ -1346,7 +1385,7 @@ class WheelRemapService : AccessibilityService() {
                     }
                     if (freshTarget in freshItems.indices) {
                         val (fn, fb) = freshItems[freshTarget]
-                        focusItem(fn, fb)
+                        focusItem(fn, fb, allowShowOnScreen = !isRecentsOrSystemWindow(freshPkg))
                         cachedSelectionIndex = freshTarget
                         vibratePulse(14L)
                         return
@@ -1361,32 +1400,28 @@ class WheelRemapService : AccessibilityService() {
                     } else {
                         AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
                     }
+                    val targetWindowId = activeRoot.windowId
                     invalidateNodeCache()
                     if (scrollable.performAction(scrollAction)) {
                         val wh = workerHandler ?: handler
-                        wh.postDelayed({
-                            try {
-                                val updatedRoot = rootInActiveWindow ?: return@postDelayed
-                                val updatedItems = collectInteractiveNodes(updatedRoot)
-                                cachedWindowId = updatedRoot.windowId
-                                cachedScrollAxis = scrollAxis
-                                cachedNodes = updatedItems
-                                cachedNodesTimestampMs = SystemClock.uptimeMillis()
-                                val edgeIdx = if (forward) updatedItems.lastIndex else 0
-                                if (edgeIdx in updatedItems.indices) {
-                                    val edgePair = updatedItems[edgeIdx]
-                                    focusItem(edgePair.first, edgePair.second)
-                                    cachedSelectionIndex = edgeIdx
-                                }
-                            } catch (_: Throwable) {
-                            }
-                        }, 130L)
+                        pendingScrollForward = forward
+                        pendingScrollWindowId = targetWindowId
+                        wh.removeCallbacks(postScrollFollowupRunnable)
+                        wh.postDelayed(postScrollFollowupRunnable, 130L)
                         return
                     }
                 }
                 vibrateEdgeTick()
                 return
             }
+        }
+
+        // Never inject fallback synthetic swipes on empty/transition windows or SystemUI/Android system sheets
+        val fallbackRoot = root ?: rootInActiveWindow ?: return
+        val fallbackPkg = fallbackRoot.packageName?.toString()
+        if (fallbackRoot.childCount <= 0 || fallbackPkg == "com.android.systemui" || fallbackPkg == "android") {
+            vibrateEdgeTick()
+            return
         }
 
         // Smooth dead-center axis-aware fallback swipe when no scrollable node responds
@@ -1410,10 +1445,14 @@ class WheelRemapService : AccessibilityService() {
         dispatchSingleFlightGesture(gesture, 140L)
     }
 
-    private fun focusItem(target: AccessibilityNodeInfo, cachedBounds: Rect): Boolean {
+    private fun focusItem(
+        target: AccessibilityNodeInfo,
+        cachedBounds: Rect,
+        allowShowOnScreen: Boolean = true
+    ): Boolean {
         val screen = getScreenBounds()
-        // Only trigger ACTION_SHOW_ON_SCREEN if item is clipped near edges (saves target-app scroll work)
-        val nearEdge = cachedBounds.top < screen.top + 16 || cachedBounds.bottom > screen.bottom - 16
+        // Only trigger ACTION_SHOW_ON_SCREEN when safe and item is clipped near edges
+        val nearEdge = allowShowOnScreen && (cachedBounds.top < screen.top + 16 || cachedBounds.bottom > screen.bottom - 16)
         if (nearEdge) {
             target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
         }

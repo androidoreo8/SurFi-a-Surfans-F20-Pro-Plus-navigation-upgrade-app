@@ -52,6 +52,18 @@ class OverlayController(private val context: Context) {
     private val hideHighlightRunnable = Runnable { clearFocusHighlight() }
     private val hideBannerRunnable = Runnable { hideBanner() }
 
+    private val clearHighlightRunnable = Runnable {
+        try {
+            handler.removeCallbacks(hideHighlightRunnable)
+            highlightView?.let { v ->
+                v.cancelAnimations()
+                v.resetRect()
+                v.invalidate()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private val showHighlightRunnable = Runnable {
         highlightUpdatePending = false
         val targetCopy = synchronized(highlightLock) {
@@ -76,9 +88,6 @@ class OverlayController(private val context: Context) {
                 wm.addView(v, params)
                 highlightView = v
             }
-            if (view.visibility != View.VISIBLE) {
-                view.visibility = View.VISIBLE
-            }
             view.updatePalette(palette)
             view.animateToTargetRect(targetCopy, snapImmediately = WheelConfigStore.reduceAnimations)
             handler.removeCallbacks(hideHighlightRunnable)
@@ -93,6 +102,7 @@ class OverlayController(private val context: Context) {
             if (highlightUpdatePending) return
             highlightUpdatePending = true
         }
+        handler.removeCallbacks(clearHighlightRunnable)
         handler.post(showHighlightRunnable)
     }
 
@@ -102,17 +112,8 @@ class OverlayController(private val context: Context) {
             highlightUpdatePending = false
         }
         handler.removeCallbacks(showHighlightRunnable)
-        handler.post {
-            try {
-                handler.removeCallbacks(hideHighlightRunnable)
-                highlightView?.let { v ->
-                    v.cancelAnimations()
-                    v.resetRect()
-                    v.visibility = View.GONE
-                }
-            } catch (_: Throwable) {
-            }
-        }
+        handler.removeCallbacks(clearHighlightRunnable)
+        handler.post(clearHighlightRunnable)
     }
 
     fun showModeBanner(text: String, highlightAccent: Boolean = true) {
